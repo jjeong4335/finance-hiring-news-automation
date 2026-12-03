@@ -342,6 +342,7 @@ def run_analyze(conn, limit=20, extractor=None, delay=4) -> dict:
                 "seconds": out.seconds,
                 "input_tokens": out.input_tokens,
                 "output_tokens": out.output_tokens,
+                "prompt_version": getattr(out, "prompt_version", None),
             }
             # stage 2 of the filter: the LLM says whether each firm is financial services
             finance_flags = [m.is_financial_services for m in out.moves]
@@ -439,7 +440,8 @@ def reanalyze_with_hint(conn, article_id: int, hint: str, note: str, extractor=N
         m["needs_review"] = True
         m["review_reason"] = f"{m['review_reason']}; {note}" if m.get("review_reason") else note
     payload = {"moves": moves, "model": out.model, "seconds": out.seconds,
-               "input_tokens": out.input_tokens, "output_tokens": out.output_tokens}
+               "input_tokens": out.input_tokens, "output_tokens": out.output_tokens,
+               "prompt_version": getattr(out, "prompt_version", None), "hint": hint}
     database.set_article_result(conn, article_id, "extracted" if moves else "missed", json.dumps(payload))
     return {"moves": len(moves)}
 
@@ -449,10 +451,15 @@ def ai_check_headlines(conn, rows: list[dict], checker=None, extractor=None, fet
     extracted straight into the Review Queue (flagged). People's own verdicts are kept separately."""
     if checker is None:
         from extractor import check_headlines as checker
+    try:
+        from extractor import HEADLINE_PROMPT_VERSION, get_model_name
+        ai_model, ai_version = get_model_name(), HEADLINE_PROMPT_VERSION
+    except Exception:
+        ai_model, ai_version = None, None
     verdicts = checker([{"title": r["title"], "summary": r.get("summary")} for r in rows])
     stats = {"checked": len(rows), "said_move": 0, "added_to_queue": 0, "moves_found": 0}
     for row, verdict in zip(rows, verdicts):
-        database.set_ai_verdict(conn, row["id"], verdict["is_move"], verdict["reason"])
+        database.set_ai_verdict(conn, row["id"], verdict["is_move"], verdict["reason"], ai_model, ai_version)
         if verdict["is_move"]:
             stats["said_move"] += 1
             if restore_headline(conn, row, fetcher=fetcher, robots=robots):

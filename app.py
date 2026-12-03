@@ -20,7 +20,7 @@ import streamlit as st
 
 import database
 import exporter
-from extractor import ExtractionError, extract_moves, generate_bio, get_model_name, get_provider
+from extractor import PROMPT_VERSION, ExtractionError, extract_moves, generate_bio, get_model_name, get_provider
 from schemas import PersonMove
 
 ARTICLES_PATH = Path("data/articles.json")
@@ -109,6 +109,11 @@ def article_choices() -> list[dict]:
 # ---------- toolbar ----------
 if st.session_state.get("flash"):
     st.toast(st.session_state.pop("flash"))
+st.session_state.setdefault("reviewer_name", database.DEFAULT_REVIEWER)
+
+
+def reviewer() -> str:
+    return (st.session_state.get("reviewer_name") or "").strip() or database.DEFAULT_REVIEWER
 
 queue = database.pending_moves(conn)
 flagged_total = sum(1 for r in queue if r["needs_review"])
@@ -118,7 +123,9 @@ bar_title, bar_fetch, bar_period, bar_info, bar_settings = st.columns([3.4, 1.9,
 bar_title.markdown("### Financial Talent Intelligence")
 with bar_settings.popover("", icon=":material/settings:", help="Settings"):
     mode = st.radio("Mode", ["Live", "Demo (replay a saved example, no internet needed)"], key="mode")
-    st.caption(f"AI: {get_provider()} · {get_model_name()}")
+    st.text_input("Your name", key="reviewer_name",
+                  help="Saved with each approve / reject / restore, so decisions by different people can be compared")
+    st.caption(f"AI: {get_provider()} · {get_model_name()} · instructions v{PROMPT_VERSION}")
 live = mode == "Live"
 
 if live and bar_fetch.button("Check for new articles", type="primary", width="stretch",
@@ -193,7 +200,8 @@ with tab_review:
         a1, a2, a3 = st.columns([2, 1.3, 4.7], vertical_alignment="center")
         if a1.button(f"Approve all {len(unflagged)} without ⚠️", disabled=unflagged.empty,
                      help="Approves every row the checks found nothing wrong with. You can undo any of them."):
-            ins, skp = database.approve_queue_rows(conn, unflagged.drop(columns=["flag", "type_label"]).to_dict("records"))
+            ins, skp = database.approve_queue_rows(conn, unflagged.drop(columns=["flag", "type_label"]).to_dict("records"),
+                                                   reviewer())
             flash(f"Approved {ins}" + (f" ({skp} were already saved)" if skp else "")
                   + ". Undo any of them under Recently approved / rejected.")
             st.rerun()
@@ -288,10 +296,10 @@ with tab_review:
             if save or discard:
                 target = next_after_action()
                 if save:
-                    database.approve_queue_rows(conn, [row | values])
+                    database.approve_queue_rows(conn, [row | values], reviewer())
                     flash(f"Approved {values['full_name']} · ⌥Z to undo")
                 else:
-                    database.discard_queue_rows(conn, [row])
+                    database.discard_queue_rows(conn, [row], reviewer())
                     flash(f"Rejected {row['full_name']} · ⌥Z to undo")
                 st.session_state["cur_move"] = target
                 st.rerun()
@@ -327,10 +335,10 @@ with tab_review:
                         f":gray[{database.REJECTION_LABELS[art['status']]}"
                         f"{' · AI found: ' + names if names else ''}]")
             if c2.button("Correct", key=f"ok_{art['id']}"):
-                database.confirm_rejection(conn, art["id"])
+                database.confirm_rejection(conn, art["id"], reviewer())
                 st.rerun()
             if c3.button("Restore", key=f"rs_{art['id']}"):
-                place = database.restore_article(conn, art["id"])
+                place = database.restore_article(conn, art["id"], reviewer())
                 if place == "Review Queue":
                     flash("Restored: back in the review list, marked ⚠️.")
                 elif live:
@@ -374,11 +382,11 @@ with tab_review:
             h1.markdown(f"[{hl['title']}]({hl['link']})  \n:gray[{hl['feed']} · {hl['reason']}]"
                         + (f"  \n{verdict} :gray[· {hl['ai_reason']}]" if verdict else ""))
             if h2.button("Correct", key=f"hok_{hl['id']}"):
-                database.audit_rejected_headline(conn, hl["id"], "correct")
+                database.audit_rejected_headline(conn, hl["id"], "correct", reviewer())
                 st.rerun()
             if h3.button("Missed", key=f"hmiss_{hl['id']}", help="A real finance people move: fetch and read it"):
                 import ingest
-                database.audit_rejected_headline(conn, hl["id"], "missed")
+                database.audit_rejected_headline(conn, hl["id"], "missed", reviewer())
                 already = database.article_exists(conn, hl["link"])  # the AI check may have fetched it already
                 if not already and ingest.restore_headline(conn, hl) and live:
                     art_id = conn.execute("SELECT id FROM articles WHERE url = ?", (hl["link"],)).fetchone()[0]

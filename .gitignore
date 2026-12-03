@@ -7,3 +7,5 @@ data/predictions.json
 data/ingest.log
 data/talent.db-wal
 data/talent.db-shm
+data/training/
+data/filter_mistakes.csv

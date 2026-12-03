@@ -104,11 +104,21 @@ def run_predictions(article_ids: list[str]) -> dict:
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--cached", action="store_true", help="re-score saved predictions without API calls")
+    parser.add_argument("--export-training", action="store_true",
+                        help="write people's decisions as training data to data/training/")
     parser.add_argument("--mistakes", action="store_true",
                         help="export the articles reviewers said the filters got wrong (data/filter_mistakes.csv)")
     parser.add_argument("--reviews", action="store_true",
                         help="report AI quality from Review Queue decisions (no labeling needed)")
     args = parser.parse_args()
+
+    if args.export_training:
+        import database
+        import training_data
+        res = training_data.export(database.connect())
+        print(f"Wrote {res['headlines']} headline, {res['articles']} article and {res['extractions']} extraction "
+              f"examples to {res['dir']}/ (see datasheet.md)")
+        return
 
     if args.mistakes:
         import database

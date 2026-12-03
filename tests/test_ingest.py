@@ -904,3 +904,25 @@ def test_hinted_reextraction_failure_leaves_it_for_manual_pass(tmp_path):
         raise ExtractionError("no API key")
     assert "no API key" in ingest.reanalyze_with_hint(conn, 1, "h", "n", extractor=boom)["error"]
     assert database.list_articles(conn)[0]["status"] == "missed"
+
+
+# ----- provenance: which model / instructions produced a label, and who decided -----
+def test_every_decision_records_model_prompt_version_and_reviewer(tmp_path):
+    conn = database.connect(str(tmp_path / "pv.db"))
+    database.add_article(conn, "https://example.com/p", "FIXTURE", "F", None, "FIXTURE text")
+
+    def fake_extract(text):
+        return SimpleNamespace(moves=[PersonMove(full_name="Jane Example", movement_type="new_hire",
+                                                 evidence="FIXTURE text", is_financial_services=True)],
+                               model="model-x", seconds=0.1, input_tokens=1, output_tokens=1, prompt_version="abcd1234")
+    ingest.run_analyze(conn, extractor=fake_extract, delay=0)
+    row = database.pending_moves(conn)[0]
+    database.approve_queue_rows(conn, [row], reviewer="Analyst A")
+    assert conn.execute("SELECT model, prompt_version, reviewer FROM review_log").fetchone() == \
+        ("model-x", "abcd1234", "Analyst A")
+
+
+def test_prompt_version_changes_when_instructions_change():
+    import extractor
+    assert len(extractor.PROMPT_VERSION) == 8 and extractor.PROMPT_VERSION != extractor.HEADLINE_PROMPT_VERSION
+    assert extractor._version("a") != extractor._version("a ")

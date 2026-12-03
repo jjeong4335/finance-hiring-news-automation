@@ -1,6 +1,7 @@
 """SQLite storage: one table, plain SQL, parameterized queries only."""
 
 import json
+import os
 import re
 import sqlite3
 import uuid
@@ -110,6 +111,9 @@ def connect(path: str = DB_PATH) -> sqlite3.Connection:
         conn.execute("ALTER TABLE review_log ADD COLUMN move_db_id INTEGER")
     if "undone" not in log_columns:
         conn.execute("ALTER TABLE review_log ADD COLUMN undone INTEGER NOT NULL DEFAULT 0")
+    for column in ("model", "prompt_version", "reviewer"):          # provenance of every label
+        if column not in log_columns:
+            conn.execute(f"ALTER TABLE review_log ADD COLUMN {column} TEXT")
     conn.execute(CREATE_FEED_LOG)
     # migration: older databases were created before desk_or_team existed
     columns = [row[1] for row in conn.execute("PRAGMA table_info(moves)")]
@@ -124,8 +128,11 @@ def connect(path: str = DB_PATH) -> sqlite3.Connection:
         conn.execute("ALTER TABLE articles ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
     if "audit_at" not in article_columns:
         conn.execute("ALTER TABLE articles ADD COLUMN audit_at TEXT")
+    if "audit_by" not in article_columns:
+        conn.execute("ALTER TABLE articles ADD COLUMN audit_by TEXT")
     feed_columns = [row[1] for row in conn.execute("PRAGMA table_info(feed_log)")]
-    for column in ("audit_at", "summary", "ai_verdict", "ai_reason", "ai_checked_at"):
+    for column in ("audit_at", "summary", "ai_verdict", "ai_reason", "ai_checked_at",
+                   "audit_by", "ai_model", "ai_prompt_version"):
         if column not in feed_columns:
             conn.execute(f"ALTER TABLE feed_log ADD COLUMN {column} TEXT")
     return conn
@@ -307,22 +314,32 @@ def _ai_original(conn, article_id: int, move_id: str) -> dict:
     return next((m for m in json.loads(raw or "{}").get("moves", []) if m.get("move_id") == move_id), {})
 
 
-def _log_review(conn, row: dict, action: str, move_db_id=None) -> int:
-    """Record what the AI produced next to what the person decided. Returns the log id (for undo)."""
+DEFAULT_REVIEWER = os.getenv("REVIEWER_NAME", "reviewer")
+
+
+def _payload(conn, article_id: int) -> dict:
+    raw = conn.execute("SELECT extraction_json FROM articles WHERE id = ?", (article_id,)).fetchone()
+    return json.loads((raw[0] if raw else None) or "{}")
+
+
+def _log_review(conn, row: dict, action: str, move_db_id=None, reviewer=None) -> int:
+    """Record what the AI produced next to what the person decided, with which model and prompt
+    version produced it and who decided. Returns the log id (for undo)."""
     ai = _ai_original(conn, int(row["article_id"]), row["move_id"])
+    payload = _payload(conn, int(row["article_id"]))
     final = {f: _clean(row.get(f)) for f in REVIEWED_FIELDS} if action == "saved" else None
-    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     with conn:
         cur = conn.execute(
-            "INSERT INTO review_log (article_id, action, ai_flagged, ai_json, final_json, reviewed_at, move_db_id) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO review_log (article_id, action, ai_flagged, ai_json, final_json, reviewed_at, move_db_id, "
+            "model, prompt_version, reviewer) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (int(row["article_id"]), action, int(bool(ai.get("needs_review"))), json.dumps(ai),
-             json.dumps(final) if final is not None else None, now, move_db_id),
+             json.dumps(final) if final is not None else None, _now(), move_db_id,
+             payload.get("model"), payload.get("prompt_version"), reviewer or DEFAULT_REVIEWER),
         )
     return cur.lastrowid
 
 
-def approve_queue_rows(conn, rows: list[dict]) -> tuple[int, int]:
+def approve_queue_rows(conn, rows: list[dict], reviewer=None) -> tuple[int, int]:
     """Save the given (possibly edited) queue rows immediately, then remove them from the queue.
     Every row is logged, so any of them can be undone. Returns (inserted, skipped)."""
     inserted = skipped = 0
@@ -330,17 +347,17 @@ def approve_queue_rows(conn, rows: list[dict]) -> tuple[int, int]:
         ins, skp = save_moves(conn, [row], row.get("source_name"), row.get("source_url"),
                               row.get("publication_date"))
         move_db_id = conn.execute("SELECT MAX(id) FROM moves").fetchone()[0] if ins else None
-        _log_review(conn, row, "saved", move_db_id)       # logged while the AI original is still queued
+        _log_review(conn, row, "saved", move_db_id, reviewer)  # logged while the AI original is still queued
         _remove_from_queue(conn, int(row["article_id"]), {row["move_id"]})
         inserted, skipped = inserted + ins, skipped + skp
     return inserted, skipped
 
 
-def discard_queue_rows(conn, rows: list[dict]) -> int:
+def discard_queue_rows(conn, rows: list[dict], reviewer=None) -> int:
     """Reject rows without saving them. Nothing is deleted: the AI original stays in the log
     and the row can be restored with undo."""
     for row in rows:
-        _log_review(conn, row, "discarded")
+        _log_review(conn, row, "discarded", reviewer=reviewer)
         _remove_from_queue(conn, int(row["article_id"]), {row["move_id"]})
     return len(rows)
 
@@ -440,14 +457,14 @@ def list_rejections(conn, unchecked_only=True) -> list[dict]:
     return [r for r in rows if not (unchecked_only and r.get("audit"))]
 
 
-def confirm_rejection(conn, article_id: int):
+def confirm_rejection(conn, article_id: int, reviewer=None):
     """A person agrees the article had no relevant people move."""
     with conn:
-        conn.execute("UPDATE articles SET audit = 'confirmed:' || status, audit_at = ? WHERE id = ?",
-                     (_now(), article_id))
+        conn.execute("UPDATE articles SET audit = 'confirmed:' || status, audit_at = ?, audit_by = ? WHERE id = ?",
+                     (_now(), reviewer or DEFAULT_REVIEWER, article_id))
 
 
-def restore_article(conn, article_id: int) -> str:
+def restore_article(conn, article_id: int, reviewer=None) -> str:
     """A person says the filter was wrong. Returns where the article went."""
     art = conn.execute("SELECT status, extraction_json FROM articles WHERE id = ?", (article_id,)).fetchone()
     status, raw = art
@@ -465,9 +482,9 @@ def restore_article(conn, article_id: int) -> str:
         # nothing usable was extracted; open it in the single-article analyzer for a manual pass
         new_status, place = "missed", "Single Article Analyzer"
     with conn:
-        conn.execute("UPDATE articles SET status = ?, extraction_json = ?, audit = ?, audit_at = ? WHERE id = ?",
-                     (new_status, _with_move_ids(json.dumps(payload)) if moves else raw,
-                      f"restored:{status}", _now(), article_id))
+        conn.execute("UPDATE articles SET status = ?, extraction_json = ?, audit = ?, audit_at = ?, audit_by = ? "
+                     "WHERE id = ?", (new_status, _with_move_ids(json.dumps(payload)) if moves else raw,
+                                      f"restored:{status}", _now(), reviewer or DEFAULT_REVIEWER, article_id))
     return place
 
 
@@ -502,11 +519,11 @@ def get_headlines(conn, ids: list[int]) -> list[dict]:
     return [rows[i] for i in ids if i in rows]
 
 
-def set_ai_verdict(conn, log_id: int, is_move, reason: str) -> None:
+def set_ai_verdict(conn, log_id: int, is_move, reason: str, model=None, prompt_version=None) -> None:
     verdict = None if is_move is None else ("move" if is_move else "not_move")
     with conn:
-        conn.execute("UPDATE feed_log SET ai_verdict = ?, ai_reason = ?, ai_checked_at = ? WHERE id = ?",
-                     (verdict, reason, _now(), log_id))
+        conn.execute("UPDATE feed_log SET ai_verdict = ?, ai_reason = ?, ai_checked_at = ?, ai_model = ?, "
+                     "ai_prompt_version = ? WHERE id = ?", (verdict, reason, _now(), model, prompt_version, log_id))
 
 
 def ai_check_stats(conn) -> dict:
@@ -526,10 +543,11 @@ def sample_rejected_headlines(conn, n=10) -> list[dict]:
     return [dict(zip(cols, r)) for r in cur.fetchall()]
 
 
-def audit_rejected_headline(conn, log_id: int, verdict: str) -> dict:
+def audit_rejected_headline(conn, log_id: int, verdict: str, reviewer=None) -> dict:
     """verdict: 'correct' (not a finance people move) or 'missed' (the rules were wrong)."""
     with conn:
-        conn.execute("UPDATE feed_log SET audit = ?, audit_at = ? WHERE id = ?", (verdict, _now(), log_id))
+        conn.execute("UPDATE feed_log SET audit = ?, audit_at = ?, audit_by = ? WHERE id = ?",
+                     (verdict, _now(), reviewer or DEFAULT_REVIEWER, log_id))
     cur = conn.execute("SELECT * FROM feed_log WHERE id = ?", (log_id,))
     return dict(zip([c[0] for c in cur.description], cur.fetchone()))
 

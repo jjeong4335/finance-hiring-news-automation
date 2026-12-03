@@ -38,7 +38,8 @@ evaluate.py: per-field accuracy vs human-labeled ground truth
 | `firm_names.py` | Firm-name normalization: legal suffixes + editable alias table `data/firm_aliases.json` |
 | `ingest.py` | Automated collection from RSS feeds, optional batch extraction |
 | `exporter.py` | Multi-sheet Excel export and the firm-flow logic shared with the desk map |
-| `evaluate.py` | Accuracy against hand-labeled ground truth |
+| `evaluate.py` | Accuracy against hand-labeled ground truth; `--reviews`, `--mistakes`, `--export-training` reports |
+| `training_data.py` | Exports people's decisions as labeled datasets for future models |
 | `feeds.json` | RSS/Atom feeds to collect from |
 | `docs/prompt_library.md` | Copy-paste prompts for the Claude app (no code needed) |
 
@@ -261,6 +262,24 @@ Example: a reviewer restored "Hilco Global … Appointment of Justin Lushing as 
 - **Too few labels.** Review decisions only started accumulating. A model trained on a few dozen examples has no guarantee of beating the rules.
 - **The LLM already does the semantic work.** "Is this a people move? Is the firm in financial services?" is handled by the LLM, and at current volume (a few articles per poll) its cost is negligible.
 - **The design already produces training data.** Every Save/Discard in the Review Queue (`review_log`), every spot-check verdict (`articles.audit`, `feed_log.audit`) and every field correction is a label. When there is enough of it, models can be added without changing how people work.
+
+**The data is ready to carry over.** Every stored AI result and every human decision records:
+- which **model** and **instructions version** produced the AI output (an 8-character fingerprint of the prompt, so labels from older prompts can be filtered or compared),
+- **who** decided (set your name under ⚙ settings) and **when**,
+- the AI's original output next to the person's corrected version.
+
+Export it as training data at any time:
+```bash
+python evaluate.py --export-training     # writes data/training/
+```
+| File | For | Label |
+|---|---|---|
+| `headlines.jsonl` | headline classifier (the cheap middle filter) | 1 = finance people move. Includes an unbiased random sample of rule-rejected headlines |
+| `articles.jsonl` | article classifier | from approvals, rejections and spot-checks |
+| `extractions.jsonl` | evaluating / fine-tuning extraction | people's approved, corrected moves (`gold_moves`) and rejected AI moves |
+| `datasheet.md` | documentation | counts, label definitions, known biases |
+
+Only people's decisions become labels; AI verdicts are kept as separate columns for comparison. Undone actions are excluded. The SQLite schema is plain SQL, so moving to PostgreSQL when volume grows is straightforward.
 
 **Where a model would add value, in priority order:**
 

@@ -6,6 +6,7 @@ Switch providers with one setting in .env:
     LLM_PROVIDER=claude   (the firm's tool of choice)
 """
 
+import hashlib
 import json
 import os
 import re
@@ -119,6 +120,7 @@ class ExtractionOutput:
     input_tokens: Optional[int] = None
     output_tokens: Optional[int] = None
     warnings: list[str] = field(default_factory=list)
+    prompt_version: Optional[str] = None
 
 
 # ---------- settings ----------
@@ -299,6 +301,7 @@ def extract_moves(article_text: str, client=None, model: Optional[str] = None,
         seconds=round(seconds, 2),
         input_tokens=in_tok,
         output_tokens=out_tok,
+        prompt_version=PROMPT_VERSION,
     )
 
 
@@ -352,3 +355,13 @@ def check_headlines(items: list[dict], client=None, model: Optional[str] = None,
     return [{"is_move": by_index[i].is_finance_people_move, "reason": by_index[i].reason}
             if i in by_index else {"is_move": None, "reason": "No answer from the AI"}
             for i in range(1, len(items) + 1)]
+
+
+def _version(*texts: str) -> str:
+    """Short fingerprint of a prompt: changes whenever the instructions change, so every stored
+    AI result says which instructions produced it (needed to compare versions or filter old labels)."""
+    return hashlib.sha1("\n".join(texts).encode()).hexdigest()[:8]
+
+
+PROMPT_VERSION = _version(SYSTEM_PROMPT)               # people-move extraction
+HEADLINE_PROMPT_VERSION = _version(HEADLINE_PROMPT)    # second-opinion headline check
