@@ -67,12 +67,20 @@ _robots_cache: dict[str, RobotFileParser] = {}
 
 
 # ---------- small, testable pieces ----------
-def is_people_move(title: str, summary: str = "") -> bool:
+def filter_reason(title: str, summary: str = "") -> str:
+    """Why an item passes or fails the cheap pre-filter (used by --check to tune recall)."""
     text = f"{title} {summary}"
     if EXCLUDE_PATTERN.search(title):
-        return False
-    is_finance = FINANCE_PATTERN.search(text) or FIRM_NAME_PATTERN.search(text)
-    return bool(MOVE_PATTERN.search(text)) and bool(is_finance)
+        return "excluded (earnings / healthcare / advice)"
+    if not MOVE_PATTERN.search(text):
+        return "no people-move word"
+    if not (FINANCE_PATTERN.search(text) or FIRM_NAME_PATTERN.search(text)):
+        return "people move, but no finance signal"
+    return "match"
+
+
+def is_people_move(title: str, summary: str = "") -> bool:
+    return filter_reason(title, summary) == "match"
 
 
 def canonical_url(url: str) -> str:
@@ -175,14 +183,24 @@ def load_feeds() -> list[dict]:
 
 
 # ---------- pipeline steps ----------
-def check_feeds(feeds, fetcher=fetch) -> None:
+def check_feeds(feeds, fetcher=fetch, show=12) -> None:
+    """Test each feed and show what the filter keeps and what it narrowly rejects,
+    so a person can judge whether the filter is too strict (missed moves) or too loose."""
     for feed in feeds:
         try:
             items = parse_feed(fetcher(feed["url"]))
-            matches = sum(is_people_move(i["title"], i["summary"]) for i in items)
-            print(f"OK    {feed['name']}: {len(items)} items, {matches} look like finance people moves")
         except Exception as e:  # report and keep going
-            print(f"FAIL  {feed['name']}: {e}")
+            print(f"FAIL  {feed['name']}: {e}\n")
+            continue
+        reasons = [(filter_reason(i["title"], i["summary"]), i["title"]) for i in items]
+        kept = [t for r, t in reasons if r == "match"]
+        near = [(r, t) for r, t in reasons if r not in ("match", "no people-move word")]
+        print(f"OK    {feed['name']}: {len(items)} items, {len(kept)} kept, {len(near)} near misses")
+        for t in kept[:show]:
+            print(f"   KEEP  {t[:110]}")
+        for r, t in near[:show]:
+            print(f"   SKIP  [{r}] {t[:90]}")
+        print()
 
 
 def run_ingest(conn, feeds, limit=20, fetcher=fetch, robots=allowed_by_robots, delay=REQUEST_DELAY) -> dict:

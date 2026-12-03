@@ -259,3 +259,17 @@ def test_fetch_retries_on_connection_reset(monkeypatch):
     monkeypatch.setattr(ingest._session, "get", flaky_get)
     monkeypatch.setattr(ingest.time, "sleep", lambda s: None)
     assert ingest.fetch("https://example.com") == "ok" and len(calls) == 2
+
+
+def test_filter_reason_explains_rejections():
+    assert ingest.filter_reason("Sample Capital Appoints Jane Example as CIO") == "match"
+    assert ingest.filter_reason("Lycia Therapeutics Reports Financial Results").startswith("excluded")
+    assert ingest.filter_reason("Demo Foods Names New Chief Marketing Officer") == "people move, but no finance signal"
+    assert ingest.filter_reason("Demo Foods Launches Snack") == "no people-move word"
+
+
+def test_check_feeds_prints_keep_and_skip(capsys):
+    ingest.check_feeds([{"name": "FIXTURE", "url": "feed"}], fetcher=fake_fetcher)
+    out = capsys.readouterr().out
+    assert "1 kept" in out and "KEEP  FIXTURE Sample Capital" in out
+    assert "SKIP  [people move, but no finance signal] FIXTURE Test Pharma" in out
