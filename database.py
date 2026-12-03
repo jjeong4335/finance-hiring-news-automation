@@ -6,6 +6,8 @@ from typing import Optional
 
 import pandas as pd
 
+from firm_names import normalize_firm
+
 DB_PATH = "data/talent.db"
 
 MOVE_FIELDS = [
@@ -14,6 +16,7 @@ MOVE_FIELDS = [
     "previous_title",
     "new_firm",
     "new_title",
+    "desk_or_team",
     "movement_type",
     "location",
     "evidence",
@@ -27,6 +30,7 @@ CREATE TABLE IF NOT EXISTS moves (
     previous_title   TEXT,
     new_firm         TEXT,
     new_title        TEXT,
+    desk_or_team     TEXT,
     movement_type    TEXT NOT NULL,
     location         TEXT,
     evidence         TEXT,
@@ -58,6 +62,10 @@ def connect(path: str = DB_PATH) -> sqlite3.Connection:
     conn = sqlite3.connect(path, check_same_thread=False)
     conn.execute(CREATE_TABLE)
     conn.execute(CREATE_ARTICLES)
+    # migration: older databases were created before desk_or_team existed
+    columns = [row[1] for row in conn.execute("PRAGMA table_info(moves)")]
+    if "desk_or_team" not in columns:
+        conn.execute("ALTER TABLE moves ADD COLUMN desk_or_team TEXT")
     return conn
 
 
@@ -137,6 +145,8 @@ def save_moves(conn, moves: list[dict], source_name=None, source_url=None, publi
     with conn:  # commits on success, rolls back everything on error
         for move in moves:
             row = {f: _clean(move.get(f)) for f in MOVE_FIELDS}
+            row["previous_firm"] = normalize_firm(row["previous_firm"])
+            row["new_firm"] = normalize_firm(row["new_firm"])
             if not row["full_name"] or not row["movement_type"]:
                 skipped += 1
                 continue
@@ -146,9 +156,9 @@ def save_moves(conn, moves: list[dict], source_name=None, source_url=None, publi
             conn.execute(
                 """
                 INSERT INTO moves (full_name, previous_firm, previous_title, new_firm, new_title,
-                                   movement_type, location, evidence, source_name, source_url,
-                                   publication_date, approved_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                   desk_or_team, movement_type, location, evidence, source_name,
+                                   source_url, publication_date, approved_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (*[row[f] for f in MOVE_FIELDS], source_name, source_url, publication_date, approved_at),
             )

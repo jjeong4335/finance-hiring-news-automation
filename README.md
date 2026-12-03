@@ -19,7 +19,7 @@ RSS feeds ──> ingest.py (people-move + finance filter, robots.txt, dedupe by
                                                                                         │
 article text ──> extractor.py ──> schemas.py (Pydantic validation)
                      │                    │
-                Gemini API          evidence check (quote must exist in article)
+         Claude or Gemini API       evidence check (quote must exist in article)
                                           │
 app.py (review & edit) ──approve──> database.py (SQLite) ──> Excel export
 evaluate.py: compares extraction with hand-labeled ground truth
@@ -28,7 +28,8 @@ evaluate.py: compares extraction with hand-labeled ground truth
 | File | Role |
 |---|---|
 | `schemas.py` | Shape of one person move (Pydantic) |
-| `extractor.py` | All LLM calls: prompt, structured JSON output, retries, evidence check, optional bio draft |
+| `extractor.py` | All LLM calls (Claude or Gemini): prompt, structured JSON output, retries, evidence check, bio draft |
+| `firm_names.py` | Company name normalization (legal suffixes + editable alias table in `data/firm_aliases.json`) |
 | `database.py` | One SQLite table, parameterized SQL, duplicate check |
 | `ingest.py` | Automated collection from RSS feeds into the inbox, optional batch extraction |
 | `app.py` | Streamlit UI: inbox, review, live mode and cached demo mode |
@@ -39,7 +40,7 @@ evaluate.py: compares extraction with hand-labeled ground truth
 python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-cp .env.example .env              # then paste your key from aistudio.google.com
+cp .env.example .env              # set LLM_PROVIDER and the matching API key
 streamlit run app.py
 ```
 Run tests: `pytest -q`
@@ -71,6 +72,16 @@ Reports name recall, extra (unsupported) moves, and per-field accuracy for previ
 
 **Results:** _to be filled in from an actual run (sample size, accuracy, failures)._
 
+## Switching AI provider
+Set `LLM_PROVIDER=claude` (or `gemini`) in `.env`. Nothing else changes: both return the same validated schema.
+Claude uses a forced tool call; Gemini uses its JSON response schema. After switching, rerun `python evaluate.py` and re-save the demo cache so reported numbers match the model being shown.
+
+## Desk & team map
+Each move records `desk_or_team` when the source states it. The Market Intelligence section shows, for any firm, who joined, left or was promoted on each desk.
+
+## Prompt library
+`docs/prompt_library.md` has copy-paste prompts for the Claude app (people moves table, candidate bio, desk map, Boolean search string, second-pass check, SEC 8-K officer changes) for teammates who don't run code.
+
 ## Demo mode
 "Cached demo" replays a real earlier run saved with the **Save as demo cache** button. The app labels it clearly and makes no API call. This is a fallback if the network or rate limits fail during a presentation.
 
@@ -84,7 +95,7 @@ Reports name recall, extra (unsupported) moves, and per-field accuracy for previ
 - Small, hand-collected dataset. The dashboard reflects collected news only, not the market.
 - Exact-match scoring is strict. "MD" vs "Managing Director" counts as wrong.
 - Free API tier has rate limits, and Google may use free-tier prompts to improve its products. A production version should use a paid or enterprise tier.
-- No company-name normalization yet ("Goldman Sachs" vs "Goldman Sachs Group").
+- Company-name normalization covers legal suffixes and a hand-maintained alias list, not every variant.
 
 ## Next steps
-Company alias table, batch ingestion from newsletters, desk/team mapping, export into the firm's search/CRM system.
+Larger alias table, batch ingestion from newsletters, desk/team mapping, export into the firm's search/CRM system.

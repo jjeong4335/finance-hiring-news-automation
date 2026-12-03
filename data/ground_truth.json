@@ -5,6 +5,7 @@
       "previous_firm": "Firm or null",
       "new_firm": "Firm or null",
       "new_title": "Title or null",
+      "desk_or_team": "Desk/team or null (optional; omit to skip scoring this field)",
       "movement_type": "new_hire | departure | promotion | internal_move | retirement | other"
     }
   ]

@@ -21,7 +21,8 @@ TRUTH_PATH = Path("data/ground_truth.json")
 PRED_PATH = Path("data/predictions.json")
 RESULTS_PATH = Path("data/eval_results.json")
 
-FIELDS = ["previous_firm", "new_firm", "new_title", "movement_type"]
+FIELDS = ["previous_firm", "new_firm", "new_title", "movement_type", "desk_or_team"]
+OPTIONAL_FIELDS = {"desk_or_team"}  # scored only when the human label includes it
 
 
 def norm(value) -> str:
@@ -36,7 +37,7 @@ def score(truth: dict, predictions: dict) -> dict:
     """truth / predictions: {article_id: [move dicts]}."""
     true_people = found_people = extra_people = 0
     field_correct = {f: 0 for f in FIELDS}
-    field_total = 0
+    field_total = {f: 0 for f in FIELDS}
     errors = []
 
     for article_id, true_moves in truth.items():
@@ -51,8 +52,10 @@ def score(truth: dict, predictions: dict) -> dict:
                 errors.append({"article": article_id, "person": t["full_name"], "error": "missed"})
                 continue
             found_people += 1
-            field_total += 1
             for f in FIELDS:
+                if f in OPTIONAL_FIELDS and f not in t:
+                    continue
+                field_total[f] += 1
                 if norm(t.get(f)) == norm(p.get(f)):
                     field_correct[f] += 1
                 else:
@@ -69,7 +72,8 @@ def score(truth: dict, predictions: dict) -> dict:
         "true_moves": true_people,
         "name_recall": round(found_people / true_people, 3) if true_people else None,
         "extra_moves": extra_people,
-        "field_accuracy": {f: round(field_correct[f] / field_total, 3) if field_total else None for f in FIELDS},
+        "field_accuracy": {f: round(field_correct[f] / field_total[f], 3) if field_total[f] else None
+                           for f in FIELDS},
         "errors": errors,
     }
 

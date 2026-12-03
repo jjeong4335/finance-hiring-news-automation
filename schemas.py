@@ -25,6 +25,7 @@ class PersonMove(BaseModel):
     previous_title: Optional[str] = Field(None, description="Title before the move, or null")
     new_firm: Optional[str] = Field(None, description="Firm they joined or stay at, or null")
     new_title: Optional[str] = Field(None, description="Title after the move, or null")
+    desk_or_team: Optional[str] = Field(None, description="Desk, team, business line or practice, or null")
     movement_type: MovementType
     location: Optional[str] = Field(None, description="City or region if stated, or null")
     evidence: str = Field(description="Short exact quote from the article that supports this move")

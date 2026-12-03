@@ -1,0 +1,22 @@
+{
+  "_note": "Map any spelling (case-insensitive, after legal suffixes are removed) to one canonical firm name. Researchers can add lines here.",
+  "Goldman Sachs Group": "Goldman Sachs",
+  "Goldman Sachs & Co": "Goldman Sachs",
+  "JP Morgan": "JPMorgan Chase",
+  "J.P. Morgan": "JPMorgan Chase",
+  "JPMorgan": "JPMorgan Chase",
+  "JPMorgan Chase & Co": "JPMorgan Chase",
+  "Morgan Stanley & Co": "Morgan Stanley",
+  "Bank of America Merrill Lynch": "Bank of America",
+  "BofA Securities": "Bank of America",
+  "Citigroup": "Citi",
+  "Citibank": "Citi",
+  "Millennium Management": "Millennium",
+  "Citadel Securities": "Citadel Securities",
+  "Balyasny Asset Management": "Balyasny",
+  "Balyasnay Asset Management": "Balyasny",
+  "Point72 Asset Management": "Point72",
+  "BNY Mellon": "BNY",
+  "The Bank of New York Mellon": "BNY",
+  "Bank of New York Mellon": "BNY"
+}

@@ -12,7 +12,7 @@ import pandas as pd
 import streamlit as st
 
 import database
-from extractor import ExtractionError, extract_moves, generate_bio, get_model_name
+from extractor import ExtractionError, extract_moves, generate_bio, get_model_name, get_provider
 from schemas import PersonMove
 
 ARTICLES_PATH = Path("data/articles.json")
@@ -84,9 +84,10 @@ def article_choices() -> list[dict]:
 
 # ---------- sidebar ----------
 st.sidebar.header("Settings")
-mode = st.sidebar.radio("Mode", ["Live (Gemini API)", "Cached demo (no live API call)"])
+mode = st.sidebar.radio("Mode", ["Live (AI API)", "Cached demo (no live API call)"])
 live = mode.startswith("Live")
-st.sidebar.caption(f"Model: `{get_model_name()}`" if live else "Cached mode replays a saved real run.")
+st.sidebar.caption(f"Provider: `{get_provider()}` · Model: `{get_model_name()}`" if live
+                   else "Cached mode replays a saved real run.")
 
 if live:
     st.sidebar.subheader("Automated collection")
@@ -186,7 +187,7 @@ else:
     else:
         st.success(f"{len(moves)} record(s) extracted. Validation passed.")
 
-    df = pd.DataFrame(moves)[EDITOR_COLUMNS]
+    df = pd.DataFrame(moves).reindex(columns=EDITOR_COLUMNS)  # older results may lack new columns
     edited = st.data_editor(
         df,
         num_rows="dynamic",
@@ -243,6 +244,25 @@ if len(data):
     if len(hires):
         st.subheader("Hiring activity by firm")
         st.bar_chart(hires, color="#1F3A5F")
+
+    st.subheader("Desk & team map")
+    firms_list = sorted(set(data["new_firm"].dropna()) | set(data["previous_firm"].dropna()))
+    firm = st.selectbox("Firm", firms_list)
+    joined = data[data["new_firm"] == firm].copy()
+    joined["direction"] = joined["movement_type"].map(
+        {"new_hire": "joined"}).fillna(joined["movement_type"].str.replace("_", " "))
+    left = data[(data["previous_firm"] == firm) & (data["new_firm"] != firm)].copy()
+    left["direction"] = "left" + left["new_firm"].map(lambda f: f" → {f}" if isinstance(f, str) else "")
+    team_view = pd.concat([joined, left])
+    team_view["desk_or_team"] = team_view["desk_or_team"].fillna("(desk not stated)")
+    if len(team_view):
+        st.dataframe(
+            team_view.sort_values(["desk_or_team", "direction"])[
+                ["desk_or_team", "direction", "full_name", "new_title", "previous_firm", "publication_date", "source_url"]],
+            width="stretch", hide_index=True,
+        )
+        st.caption(f"{firm}: {len(joined)} in / internal, {len(left)} out, across "
+                   f"{team_view['desk_or_team'].nunique()} desk(s) or team(s).")
 
     st.subheader("Saved records")
     st.dataframe(data, width="stretch", hide_index=True)
