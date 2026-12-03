@@ -3,7 +3,6 @@
 Run with:  streamlit run app.py
 """
 
-import io
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,6 +11,7 @@ import pandas as pd
 import streamlit as st
 
 import database
+import exporter
 from extractor import ExtractionError, extract_moves, generate_bio, get_model_name, get_provider
 from schemas import PersonMove
 
@@ -43,12 +43,6 @@ def load_demo_cache():
     if not DEMO_CACHE_PATH.exists():
         return None
     return json.loads(DEMO_CACHE_PATH.read_text(encoding="utf-8"))
-
-
-def to_excel_bytes(df: pd.DataFrame) -> bytes:
-    buffer = io.BytesIO()
-    df.to_excel(buffer, index=False, sheet_name="People Moves")
-    return buffer.getvalue()
 
 
 def set_result(moves: list[dict], meta: dict):
@@ -344,29 +338,21 @@ if len(data):
         st.bar_chart(hires, color="#1F3A5F")
 
     st.subheader("Desk & team map")
-    firms_list = sorted(set(data["new_firm"].dropna()) | set(data["previous_firm"].dropna()))
-    firm = st.selectbox("Firm", firms_list)
-    joined = data[data["new_firm"] == firm].copy()
-    joined["direction"] = joined["movement_type"].map(
-        {"new_hire": "joined"}).fillna(joined["movement_type"].str.replace("_", " "))
-    left = data[(data["previous_firm"] == firm) & (data["new_firm"] != firm)].copy()
-    left["direction"] = "left" + left["new_firm"].map(lambda f: f" → {f}" if isinstance(f, str) else "")
-    team_view = pd.concat([joined, left])
-    team_view["desk_or_team"] = team_view["desk_or_team"].fillna("(desk not stated)")
+    flows = exporter.firm_flows(data)
+    firm = st.selectbox("Firm", sorted(flows["firm"].unique()))
+    team_view = flows[flows["firm"] == firm]
     if len(team_view):
-        st.dataframe(
-            team_view.sort_values(["desk_or_team", "direction"])[
-                ["desk_or_team", "direction", "full_name", "new_title", "previous_firm", "publication_date", "source_url"]],
-            width="stretch", hide_index=True,
-        )
-        st.caption(f"{firm}: {len(joined)} in / internal, {len(left)} out, across "
-                   f"{team_view['desk_or_team'].nunique()} desk(s) or team(s).")
+        st.dataframe(team_view.drop(columns="firm"), width="stretch", hide_index=True,
+                     column_config={"source_url": st.column_config.LinkColumn("source")})
+        counts = team_view["direction"].value_counts()
+        st.caption(f"{firm}: " + ", ".join(f"{counts[d]} {d}" for d in exporter.DIRECTION_ORDER if d in counts)
+                   + f" · across {team_view['desk_or_team'].nunique()} desk(s) or team(s).")
 
     st.subheader("Saved records")
     st.dataframe(data, width="stretch", hide_index=True)
     st.download_button(
-        "Export to Excel",
-        data=to_excel_bytes(data),
+        "Export to Excel (people, by firm, desk map, AI quality)",
+        data=exporter.build_workbook(conn),
         file_name="people_moves.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )

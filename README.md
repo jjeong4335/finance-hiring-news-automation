@@ -37,6 +37,7 @@ evaluate.py: per-field accuracy vs human-labeled ground truth
 | `database.py` | SQLite tables `moves` and `articles`, parameterized SQL, duplicate check |
 | `firm_names.py` | Firm-name normalization: legal suffixes + editable alias table `data/firm_aliases.json` |
 | `ingest.py` | Automated collection from RSS feeds, optional batch extraction |
+| `exporter.py` | Multi-sheet Excel export and the firm-flow logic shared with the desk map |
 | `evaluate.py` | Accuracy against hand-labeled ground truth |
 | `feeds.json` | RSS/Atom feeds to collect from |
 | `docs/prompt_library.md` | Copy-paste prompts for the Claude app (no code needed) |
@@ -146,6 +147,19 @@ python evaluate.py
 1. **Review Queue** (main workflow): every extracted move from every new article in one table, flagged ⚠️ rows on top with the reason. Rows whose evidence was verified are pre-checked. Fix any cell, open the source link if needed, then **Save N checked** stores them all at once. **Discard N unchecked** rejects the rest. Articles with no people moves never reach the queue.
 2. **Single Article Analyzer**: paste any text (or pick an article) and **Analyze with AI**. Useful for a live demo or a one-off newsletter. Review it below and **Approve & Save**.
 3. **Market Intelligence**: counts, hiring by firm, **Desk & team map** (pick a firm to see who joined, left or was promoted on each desk), saved records, **Export to Excel**, and a candidate bio draft built only from saved records.
+
+### Excel export
+One workbook for researchers who live in Excel:
+| Sheet | Contents |
+|---|---|
+| People Moves | Every approved record, filterable, with clickable source links |
+| By Firm | Per firm: joined, left, promoted / internal, retired, net, busiest firms first |
+| Desk Map | The same counts per firm and desk/team |
+| Firm Flows | The people behind those counts. A hire from A to B shows as "joined" at B and "left" at A |
+| AI Quality | Precision and field correction rates from reviews, and filter miss rates from spot-checks |
+| About | Generation time, coverage note, how records were produced |
+
+A person's desk is only known for the role the article announces, so the firm they left is shown as "(desk not stated)" unless the article is about the departure itself.
 
 ### Cached demo mode
 After a good live run, click **Save as demo cache**. Then **Cached demo (no live API call)** in the sidebar replays that real result, clearly labeled. Use it if the network or API fails during a presentation.
