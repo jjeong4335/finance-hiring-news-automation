@@ -6,6 +6,7 @@ Usage:
     python ingest.py                    # fetch new people-move articles
     python ingest.py --analyze          # fetch, then run AI extraction on new articles
     python ingest.py --analyze-only     # only run extraction on articles already fetched
+    python ingest.py --cleanup          # mark duplicates / non-finance articles already collected
     python ingest.py --watch            # near-real-time: fetch + analyze every 15 minutes
     python ingest.py --watch --interval 10
 
@@ -35,16 +36,28 @@ MAX_TEXT_CHARS = 6000
 
 # A headline/summary must look like a people move...
 MOVE_PATTERN = re.compile(
-    r"\b(appoint\w*|names?|named|hires?|hired|joins?|joined|promot\w*|retire\w*|"
-    r"steps? down|stepping down|successor|succeed\w*|elevat\w*|welcomes?|"
+    r"\b(appoint\w*|names?|named|hires?|hired|joins?|joined|promot\w*|"
+    r"retires?|retired|retiring|retirement of|steps? down|stepping down|successor|succeed\w*|elevat\w*|"
+    r"welcomes?|adds?|added|taps|tapped|recruits?|recruited|poach\w*|departs?|departure|leaves|exits?|"
     r"chief \w+ officer|managing director|head of|president|partner)\b",
     re.IGNORECASE,
 )
-# ...and be about financial services.
+# ...about a financial-services firm (banking, asset/wealth management, hedge funds, PE)...
 FINANCE_PATTERN = re.compile(
-    r"\b(bank\w*|capital|asset management|investment\w*|investor\w*|fund\w*|financial|"
-    r"securities|wealth|private equity|hedge|credit|insurance|advisors?|brokerage|"
-    r"trading|markets?|lending|bancorp|holdings)\b",
+    r"\b(banks?|banking|bancorp|bankshares|asset management|asset managers?|investment management|"
+    r"investment bank\w*|investment firm|hedge funds?|private equity|private credit|venture capital|"
+    r"wealth management|wealth managers?|securities|brokerage|broker-dealer|capital markets|"
+    r"fund managers?|family office|portfolio managers?|chief investment officer|alternative investments?)\b",
+    re.IGNORECASE,
+)
+# a firm name like "Sample Capital" or "Demo Investments" (capitalized, so case-sensitive)
+FIRM_NAME_PATTERN = re.compile(
+    r"\b[A-Z][\w&.'-]* (Capital|Investments|Asset Management|Securities|Bank|Bancorp|Advisors|Partners)\b"
+)
+# ...and not an earnings release, a healthcare company, or advice content.
+EXCLUDE_PATTERN = re.compile(
+    r"\b(financial results|quarter(ly)? results|earnings|therapeutics|pharma\w*|biotech\w*|medical|"
+    r"clinical|oncology|retirees|tips|what \w+ should)\b",
     re.IGNORECASE,
 )
 
@@ -56,7 +69,19 @@ _robots_cache: dict[str, RobotFileParser] = {}
 # ---------- small, testable pieces ----------
 def is_people_move(title: str, summary: str = "") -> bool:
     text = f"{title} {summary}"
-    return bool(MOVE_PATTERN.search(text)) and bool(FINANCE_PATTERN.search(text))
+    if EXCLUDE_PATTERN.search(title):
+        return False
+    is_finance = FINANCE_PATTERN.search(text) or FIRM_NAME_PATTERN.search(text)
+    return bool(MOVE_PATTERN.search(text)) and bool(is_finance)
+
+
+def canonical_url(url: str) -> str:
+    """Same release, different tracking parameters -> one URL."""
+    parts = urlparse(url.strip())
+    return f"{parts.scheme}://{parts.netloc.lower()}{parts.path.rstrip('/')}"
+
+
+title_key = database.title_key
 
 
 def _strip_ns(tag: str) -> str:
@@ -132,10 +157,17 @@ def allowed_by_robots(url: str) -> bool:
     return _robots_cache[base].can_fetch(USER_AGENT, url)
 
 
-def fetch(url: str) -> str:
-    resp = _session.get(url, timeout=20)
-    resp.raise_for_status()
-    return resp.text
+def fetch(url: str, retries: int = 2) -> str:
+    """GET with a short backoff, because the wires sometimes reset connections."""
+    for attempt in range(retries + 1):
+        try:
+            resp = _session.get(url, timeout=20)
+            resp.raise_for_status()
+            return resp.text
+        except (requests.ConnectionError, requests.Timeout):
+            if attempt == retries:
+                raise
+            time.sleep(5 * (attempt + 1))
 
 
 def load_feeds() -> list[dict]:
@@ -170,7 +202,9 @@ def run_ingest(conn, feeds, limit=20, fetcher=fetch, robots=allowed_by_robots, d
             if not item["link"] or not is_people_move(item["title"], item["summary"]):
                 continue
             stats["matched"] += 1
-            if database.article_exists(conn, item["link"]):
+            item["link"] = canonical_url(item["link"])
+            # the same release often appears in several feeds, sometimes under different URLs
+            if database.article_exists(conn, item["link"]) or database.title_exists(conn, title_key(item["title"])):
                 stats["already_had"] += 1
                 continue
             if not robots(item["link"]):
@@ -221,6 +255,25 @@ def run_analyze(conn, limit=20, extractor=None, delay=4) -> dict:
     return stats
 
 
+def cleanup(conn) -> dict:
+    """One-off tidy-up of articles collected before the stricter filter and dedupe:
+    mark repeated titles as duplicates and non-finance articles as filtered out."""
+    stats = {"duplicates": 0, "filtered_out": 0}
+    open_statuses = ("new", "extracted", "error", "no_moves")
+    seen = set()
+    for art in sorted(database.list_articles(conn, statuses=open_statuses + ("reviewed",)), key=lambda a: a["id"]):
+        key = title_key(art["title"])
+        if key in seen and art["status"] in open_statuses:
+            database.set_article_status(conn, art["id"], "duplicate")
+            stats["duplicates"] += 1
+            continue
+        seen.add(key)
+        if art["status"] in open_statuses and not is_people_move(art["title"], art["text"][:600]):
+            database.set_article_status(conn, art["id"], "filtered_out")
+            stats["filtered_out"] += 1
+    return stats
+
+
 MIN_INTERVAL_MINUTES = 5  # be polite to the feeds
 
 
@@ -260,6 +313,8 @@ def main():
     parser.add_argument("--analyze", action="store_true", help="also run AI extraction on new articles")
     parser.add_argument("--analyze-only", action="store_true", help="skip fetching; only run extraction")
     parser.add_argument("--limit", type=int, default=20, help="max new articles per run")
+    parser.add_argument("--cleanup", action="store_true",
+                        help="mark duplicate and non-finance articles already collected")
     parser.add_argument("--watch", action="store_true", help="keep running: fetch + analyze on a schedule")
     parser.add_argument("--interval", type=int, default=15, help="minutes between checks in --watch mode")
     args = parser.parse_args()
@@ -271,6 +326,9 @@ def main():
 
     Path("data").mkdir(exist_ok=True)
     conn = database.connect()
+    if args.cleanup:
+        print(cleanup(conn))
+        return
     if args.watch:
         print(f"Watching {len(feeds)} feed(s) every {max(args.interval, MIN_INTERVAL_MINUTES)} min. Ctrl+C to stop.")
         watch(conn, feeds, interval_minutes=args.interval, limit=args.limit)

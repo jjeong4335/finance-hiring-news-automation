@@ -1,6 +1,8 @@
 """Ingestion tests with FIXTURE feeds and pages. No network calls."""
 
 import json
+
+import pytest
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -199,3 +201,61 @@ def test_watch_runs_cycles_and_survives_errors(tmp_path):
                           ingest_fn=ingest_fn, analyze_fn=lambda: {"extracted": 1})
     assert cycles == 3 and len(calls) == 3
     assert sleeps == [300, 300]  # interval raised to the 5-minute minimum, no sleep after last cycle
+
+
+# ----- stricter filter, dedupe, cleanup (headlines taken from a real run) -----
+@pytest.mark.parametrize("title,expected", [
+    ("Morphic Medical Strengthens Executive Team to Accelerate U.S. Pathway", False),
+    ("Lycia Therapeutics Reports Third Quarter 2026 Financial Results and Recent Highlights", False),
+    ("Financial Planning Expert David Jordan Details What Retirees Should Understand About Taxes", False),
+    ("Westfield Specialty Names Brian Thompson Global Head of Accident & Health", False),
+    ("Sample Capital Appoints Jane Example as Head of Credit Trading", True),
+    ("Demo Bancorp Names New Chief Financial Officer", True),
+    ("Hedge fund adds former portfolio manager from rival", True),
+    ("Asset manager promotes Tom Test to chief investment officer", True),
+])
+def test_stricter_finance_filter(title, expected):
+    assert ingest.is_people_move(title) is expected
+
+
+def test_canonical_url_drops_tracking():
+    assert ingest.canonical_url("https://WWW.Example.com/news/a1/?utm_source=rss#top") == "https://www.example.com/news/a1"
+
+
+def test_same_release_from_two_feeds_saved_once(tmp_path):
+    conn = database.connect(str(tmp_path / "d.db"))
+    rss_a = FIXTURE_RSS
+    rss_b = FIXTURE_RSS.replace("https://example.com/a1", "https://example.com/a1?tc=feed2")
+    rss_c = FIXTURE_RSS.replace("https://example.com/a1", "https://mirror.example.org/other-path")
+    pages = {"a": rss_a, "b": rss_b, "c": rss_c}
+    fetcher = lambda url: pages.get(url, FIXTURE_PAGE)
+    feeds = [{"name": n, "url": n} for n in "abc"]
+    stats = ingest.run_ingest(conn, feeds, fetcher=fetcher, robots=lambda u: True, delay=0)
+    assert stats["saved"] == 1 and stats["already_had"] == 2
+
+
+def test_cleanup_marks_duplicates_and_non_finance(tmp_path):
+    conn = database.connect(str(tmp_path / "c.db"))
+    t1 = "Sample Capital Appoints Jane Example as Head of Credit Trading"
+    database.add_article(conn, "https://example.com/1", t1, "F", None, "text")
+    database.add_article(conn, "https://example.com/1b", t1, "F", None, "text")
+    database.add_article(conn, "https://example.com/2", "Lycia Therapeutics Reports Third Quarter Financial Results", "F", None, "text")
+    stats = ingest.cleanup(conn)
+    assert stats == {"duplicates": 1, "filtered_out": 1}
+    statuses = dict(conn.execute("SELECT id, status FROM articles").fetchall())
+    assert statuses == {1: "new", 2: "duplicate", 3: "filtered_out"}
+
+
+def test_fetch_retries_on_connection_reset(monkeypatch):
+    import requests
+    calls = []
+
+    def flaky_get(url, timeout):
+        calls.append(url)
+        if len(calls) < 2:
+            raise requests.ConnectionError("Connection reset by peer")
+        return SimpleNamespace(text="ok", raise_for_status=lambda: None)
+
+    monkeypatch.setattr(ingest._session, "get", flaky_get)
+    monkeypatch.setattr(ingest.time, "sleep", lambda s: None)
+    assert ingest.fetch("https://example.com") == "ok" and len(calls) == 2

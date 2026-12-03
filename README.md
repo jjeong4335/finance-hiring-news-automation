@@ -10,7 +10,7 @@ Executive-search research teams read newsletters and press releases every day an
 ## What it does
 | Step | How |
 |---|---|
-| 0. Collect | `ingest.py` reads public press-release RSS feeds, keeps headlines that look like **finance people moves**, fetches the article text (robots.txt respected, rate-limited) and stores it in a local inbox |
+| 0. Collect | `ingest.py` reads public press-release RSS feeds, keeps headlines that look like **people moves at financial-services firms** (earnings releases, healthcare and advice content excluded), skips the same release seen in another feed, fetches the article text (robots.txt respected, rate-limited) and stores it in a local inbox |
 | 1. Extract | The LLM returns every move in a fixed schema (name, firms, titles, desk/team, move type, location, evidence quote). Pydantic validates the output |
 | 2. Verify | Code checks that each evidence quote actually appears in the article. Rumored, interim, ambiguous or unsupported moves are flagged for review |
 | 3. Approve | **Review Queue**: all extracted moves from all articles in one table. Verified rows are pre-checked, flagged rows are not. Edit, tick, and save everything in one click. Nothing is saved without approval |
@@ -86,6 +86,13 @@ Results wait in the Review Queue for approval.
 python ingest.py --watch               # fetch + analyze every 15 minutes, Ctrl+C to stop
 python ingest.py --watch --interval 10 # minimum is 5 minutes, to be polite to the feeds
 ```
+Each cycle prints what it found and when the next check is. If a wire briefly resets the connection, the request is retried automatically.
+
+After changing filters, tidy up what was already collected (repeated releases and non-finance articles leave the Review Queue):
+```bash
+python ingest.py --cleanup
+```
+
 Run it in a second terminal tab while the app is open, then refresh the browser to see new rows in the Review Queue.
 To run it even when no terminal is open, schedule one run every 15 minutes with cron (`crontab -e`):
 ```

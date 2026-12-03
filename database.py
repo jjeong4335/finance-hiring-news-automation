@@ -1,6 +1,7 @@
 """SQLite storage: one table, plain SQL, parameterized queries only."""
 
 import json
+import re
 import sqlite3
 from datetime import datetime, timezone
 from typing import Optional
@@ -52,7 +53,7 @@ CREATE TABLE IF NOT EXISTS articles (
     publication_date TEXT,
     text             TEXT NOT NULL,
     fetched_at       TEXT NOT NULL,
-    status           TEXT NOT NULL DEFAULT 'new',  -- new | extracted | reviewed | no_moves | skipped | error
+    status           TEXT NOT NULL DEFAULT 'new',  -- new | extracted | reviewed | no_moves | skipped | duplicate | filtered_out | error
     extraction_json  TEXT,                          -- AI result waiting for human review
     error            TEXT
 )
@@ -87,6 +88,17 @@ def add_article(conn, url, title, source_name, publication_date, text) -> bool:
 
 def article_exists(conn, url: str) -> bool:
     return conn.execute("SELECT 1 FROM articles WHERE url = ?", (url,)).fetchone() is not None
+
+
+def title_key(title) -> str:
+    """Normalized title used to spot the same release under different URLs."""
+    return re.sub(r"[^a-z0-9]+", " ", (title or "").lower()).strip()
+
+
+def title_exists(conn, key: str) -> bool:
+    if not key:
+        return False
+    return any(title_key(title) == key for (title,) in conn.execute("SELECT title FROM articles"))
 
 
 def list_articles(conn, statuses=("new", "extracted", "error")) -> list[dict]:
