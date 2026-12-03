@@ -1,101 +1,169 @@
 # Financial Talent Intelligence
 
-A small prototype that turns financial news about people moves into reviewed, structured, exportable data.
+A prototype that collects financial-industry people-move announcements, extracts them into structured records with an LLM (Claude or Gemini), and lets a researcher review, correct and approve them before they reach a searchable database and an Excel export.
+
+**The AI drafts. A person decides.**
 
 ## Problem
-Research teams at executive search firms read newsletters and press releases every day and copy people moves (who moved, from where, to where, in what role) into spreadsheets by hand. That takes time, and copied data is hard to search or trust.
+Executive-search research teams read newsletters and press releases every day and copy people moves (who moved, from where, to where, in what role, on which desk) into spreadsheets by hand. It's slow, and hand-copied data is hard to search or trust.
 
-## Solution
-0. **Collect (automated)**: `ingest.py` reads public press-release RSS feeds, keeps only headlines that look like finance people moves, fetches the article text (respecting robots.txt and rate limits) and stores it in a local inbox. It can also run AI extraction on every new article.
-1. **Analyze**: paste an article. An LLM extracts every personnel move into a fixed schema.
-2. **Review & Approve**: each record shows a quote from the article as evidence. If the quote isn't actually in the article, or the move is rumored or ambiguous, the record is flagged for review. A person edits and approves before anything is saved.
-3. **Market Intelligence**: approved records go into SQLite. You can see hiring activity by firm and export to Excel.
+## What it does
+| Step | How |
+|---|---|
+| 0. Collect | `ingest.py` reads public press-release RSS feeds, keeps headlines that look like **finance people moves**, fetches the article text (robots.txt respected, rate-limited) and stores it in a local inbox |
+| 1. Extract | The LLM returns every move in a fixed schema (name, firms, titles, desk/team, move type, location, evidence quote). Pydantic validates the output |
+| 2. Verify | Code checks that each evidence quote actually appears in the article. Rumored, interim, ambiguous or unsupported moves are flagged for review |
+| 3. Approve | Researcher edits fields in a table and approves. Nothing is saved without approval |
+| 4. Use | SQLite database with firm-name normalization, hiring by firm, a desk & team map per firm, candidate bio drafts, Excel export |
+| 5. Measure | `evaluate.py` scores extraction against hand-labeled ground truth |
 
-The AI drafts. A person decides.
-
-## How it works
+## Architecture
 ```
-RSS feeds ──> ingest.py (people-move + finance filter, robots.txt, dedupe by URL) ──> SQLite inbox
-                                                                                        │
-article text ──> extractor.py ──> schemas.py (Pydantic validation)
-                     │                    │
-         Claude or Gemini API       evidence check (quote must exist in article)
-                                          │
-app.py (review & edit) ──approve──> database.py (SQLite) ──> Excel export
-evaluate.py: compares extraction with hand-labeled ground truth
+RSS feeds ──> ingest.py ──(people-move + finance filter, robots.txt, dedupe by URL)──> SQLite inbox
+                                                                                         │
+article text ──> extractor.py ──> Claude or Gemini (structured JSON) ──> schemas.py (Pydantic)
+                                                                              │
+                                                            evidence check (quote must exist)
+                                                                              │
+app.py: review & edit ──approve──> database.py + firm_names.py ──> dashboard, desk map, Excel
+evaluate.py: per-field accuracy vs human-labeled ground truth
 ```
 
 | File | Role |
 |---|---|
-| `schemas.py` | Shape of one person move (Pydantic) |
-| `extractor.py` | All LLM calls (Claude or Gemini): prompt, structured JSON output, retries, evidence check, bio draft |
-| `firm_names.py` | Company name normalization (legal suffixes + editable alias table in `data/firm_aliases.json`) |
-| `database.py` | One SQLite table, parameterized SQL, duplicate check |
-| `ingest.py` | Automated collection from RSS feeds into the inbox, optional batch extraction |
-| `app.py` | Streamlit UI: inbox, review, live mode and cached demo mode |
-| `evaluate.py` | Per-field accuracy against human-labeled ground truth |
+| `app.py` | Streamlit UI: inbox, analyze, review & approve, market intelligence, desk map, export, cached demo mode |
+| `extractor.py` | All LLM calls (Claude or Gemini): prompt, structured output, retries, evidence check, bio draft |
+| `schemas.py` | Shape of one personnel move (Pydantic) |
+| `database.py` | SQLite tables `moves` and `articles`, parameterized SQL, duplicate check |
+| `firm_names.py` | Firm-name normalization: legal suffixes + editable alias table `data/firm_aliases.json` |
+| `ingest.py` | Automated collection from RSS feeds, optional batch extraction |
+| `evaluate.py` | Accuracy against hand-labeled ground truth |
+| `feeds.json` | RSS/Atom feeds to collect from |
+| `docs/prompt_library.md` | Copy-paste prompts for the Claude app (no code needed) |
 
-## Setup
+---
+
+## Run it locally (macOS)
+
+Requires Python 3.10+ (`python3 --version`).
+
+### 1. Get the code and install
 ```bash
-python -m venv .venv
-source .venv/bin/activate        # Windows: .venv\Scripts\activate
+git clone https://github.com/jjeong4335/financial-talent-intelligence.git
+cd financial-talent-intelligence
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env              # set LLM_PROVIDER and the matching API key
+```
+
+### 2. Add your API key
+```bash
+cp .env.example .env
+open -e .env
+```
+In the editor, set the provider and paste the matching key, then save:
+```
+LLM_PROVIDER=gemini
+GEMINI_API_KEY=...        # from https://aistudio.google.com
+ANTHROPIC_API_KEY=...     # from https://console.anthropic.com (for LLM_PROVIDER=claude)
+```
+`.env` is in `.gitignore` and is never committed.
+
+### 3. Check everything works
+```bash
+pytest -q                          # offline tests, no API calls
+python ingest.py --check           # is each feed in feeds.json reachable?
+```
+
+### 4. Collect and extract
+```bash
+python ingest.py --limit 5             # fetch up to 5 new people-move articles
+python ingest.py --analyze-only        # run the LLM on them (results wait for approval)
+```
+
+### 5. Open the app
+```bash
 streamlit run app.py
 ```
-Run tests: `pytest -q`
+It opens at http://localhost:8501. In the sidebar you can also click **Fetch latest news** and **Run AI on new articles**.
 
-## Automated collection
+### Next time
 ```bash
-python ingest.py --check      # verify each feed in feeds.json works
-python ingest.py --analyze    # fetch new articles, then extract moves automatically
+cd financial-talent-intelligence
+source .venv/bin/activate
+streamlit run app.py
 ```
-Or use **Fetch latest news** / **Run AI on new articles** in the app sidebar. Extracted results wait in the inbox until a person approves them.
 
-Feeds live in `feeds.json`. Any public RSS or Atom feed can be added. Article text is stored only in the local database, which is not committed.
+<details>
+<summary>Windows (PowerShell)</summary>
 
-## Data
-- `data/articles.json`: optional hand-picked sources for hard test cases (empty `text` entries are skipped). Format:
-  ```json
-  [{"id": "a01", "source_name": "Firm press release", "source_url": "https://...",
-    "publication_date": "2026-11-20", "text": "..."}]
-  ```
-- `data/ground_truth.json`: moves labeled **by hand**, keyed by sample id or by the URL of a collected article (see the `_example` entry). The model never writes the ground truth.
-- Test fixtures use obviously fictional names and are marked `FIXTURE`.
-
-## Evaluation
-```bash
-python evaluate.py            # live run
-python evaluate.py --cached   # re-score saved predictions without API calls
+```powershell
+git clone https://github.com/jjeong4335/financial-talent-intelligence.git
+cd financial-talent-intelligence
+py -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+copy .env.example .env
+notepad .env
+pytest -q
+streamlit run app.py
 ```
-Reports name recall, extra (unsupported) moves, and per-field accuracy for previous firm, new firm, new title and movement type. Every mismatch is listed in `data/eval_results.json`.
+</details>
 
-**Results:** _to be filled in from an actual run (sample size, accuracy, failures)._
+---
 
 ## Switching AI provider
-Set `LLM_PROVIDER=claude` (or `gemini`) in `.env`. Nothing else changes: both return the same validated schema.
-Claude uses a forced tool call; Gemini uses its JSON response schema. After switching, rerun `python evaluate.py` and re-save the demo cache so reported numbers match the model being shown.
+Change one line in `.env`:
+```
+LLM_PROVIDER=claude      # or gemini
+```
+Both return the same validated schema. Claude uses a forced tool call and Gemini uses its JSON response schema. Optional `LLM_MODEL=` overrides the default model (`claude-sonnet-5-5` / `gemini-3.5-flash-lite`).
 
-## Desk & team map
-Each move records `desk_or_team` when the source states it. The Market Intelligence section shows, for any firm, who joined, left or was promoted on each desk.
+After switching, rerun the evaluation and re-save the demo cache, so reported numbers match the model being shown:
+```bash
+python evaluate.py
+```
 
-## Prompt library
-`docs/prompt_library.md` has copy-paste prompts for the Claude app (people moves table, candidate bio, desk map, Boolean search string, second-pass check, SEC 8-K officer changes) for teammates who don't run code.
+## Using the app
+1. **Newsletter Analyzer**: pick an inbox article (or paste text), then **Analyze with AI**, or **Load automatic AI result** if batch extraction already ran.
+2. **Review & Approve**: rows with a ⚠️ need checking. Expand *Source evidence* to compare with the article, edit any cell, then **Approve & Save**. **Skip** marks an article as not relevant.
+3. **Market Intelligence**: counts, hiring by firm, **Desk & team map** (pick a firm to see who joined, left or was promoted on each desk), saved records, **Export to Excel**, and a candidate bio draft built only from saved records.
 
-## Demo mode
-"Cached demo" replays a real earlier run saved with the **Save as demo cache** button. The app labels it clearly and makes no API call. This is a fallback if the network or rate limits fail during a presentation.
+### Cached demo mode
+After a good live run, click **Save as demo cache**. Then **Cached demo (no live API call)** in the sidebar replays that real result, clearly labeled. Use it if the network or API fails during a presentation.
+
+## Evaluation
+1. Label moves by hand in `data/ground_truth.json`, keyed by a sample id from `data/articles.json` or by an inbox article's URL (see the `_example` entry). The model never writes ground truth.
+2. Run:
+```bash
+python evaluate.py            # calls the API for each labeled article
+python evaluate.py --cached   # re-scores saved predictions without API calls
+```
+Reports name recall, extra (unsupported) moves, and per-field accuracy (previous firm, new firm, new title, movement type, and desk/team when labeled). Every mismatch is listed in `data/eval_results.json`.
+
+**Results:** _to be filled in from an actual run (provider, model, sample size, accuracy, failures)._
+
+## Data and sources
+- Feeds are listed in `feeds.json`. Add any public RSS/Atom feed. Run `python ingest.py --check` after editing.
+- Collection respects robots.txt, waits between requests, and doesn't go around paywalls or logins.
+- Article text is stored only in the local database (`data/talent.db`, not committed).
+- `data/articles.json` holds optional hand-picked sources for hard test cases. Entries with empty `text` are skipped.
+- `data/firm_aliases.json` maps firm-name variants to one canonical name. Researchers can edit it.
+- Test fixtures use obviously fictional names and are marked `FIXTURE`.
 
 ## Design choices
-- **Model is swappable**: every LLM call is inside `extractor.py`, and the model name comes from `LLM_MODEL`.
+- **Provider-agnostic**: every LLM call is inside `extractor.py`.
 - **No invented data**: missing fields are null. Article text is treated as data, not instructions.
 - **Evidence check in code**, not only in the prompt.
-- **Duplicates**: same name, same new firm, same source means skip. Same name from different sources is kept, because two people can share a name.
+- **Human approval** before anything enters the database.
+- **Duplicates**: same person + same (normalized) new firm + same source = skip. Same name from different sources is kept, because two people can share a name.
 
-## Limitations
-- Small, hand-collected dataset. The dashboard reflects collected news only, not the market.
-- Exact-match scoring is strict. "MD" vs "Managing Director" counts as wrong.
-- Free API tier has rate limits, and Google may use free-tier prompts to improve its products. A production version should use a paid or enterprise tier.
-- Company-name normalization covers legal suffixes and a hand-maintained alias list, not every variant.
+## Known limitations
+- Small dataset. The dashboard reflects collected news only, not the whole market.
+- Keyword filtering can miss moves with unusual wording, or let in non-finance releases. Review catches these.
+- Exact-match scoring is strict ("MD" vs "Managing Director" counts as wrong).
+- Firm normalization covers legal suffixes and a hand-maintained alias list, not every variant.
+- Gemini's free tier has rate limits, and free-tier prompts may be used by Google to improve its products. A production setup should use a paid or enterprise tier.
 
 ## Next steps
-Larger alias table, batch ingestion from newsletters, desk/team mapping, export into the firm's search/CRM system.
+Export approved records in the firm's CRM import format (e.g. Invenias), larger alias table, newsletter email ingestion, SEC 8-K Item 5.02 ingestion, and team-level org charts over time.
