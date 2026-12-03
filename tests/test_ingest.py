@@ -272,4 +272,4 @@ def test_check_feeds_prints_keep_and_skip(capsys):
     ingest.check_feeds([{"name": "FIXTURE", "url": "feed"}], fetcher=fake_fetcher)
     out = capsys.readouterr().out
     assert "1 kept" in out and "KEEP  FIXTURE Sample Capital" in out
-    assert "SKIP  [people move, but no finance signal] FIXTURE Test Pharma" in out
+    assert "SKIP  [excluded (earnings / healthcare / advice)] FIXTURE Test Pharma" in out
