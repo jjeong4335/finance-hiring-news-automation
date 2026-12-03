@@ -8,6 +8,7 @@ Usage:
     python ingest.py --analyze-only     # only run extraction on articles already fetched
     python ingest.py --cleanup          # mark duplicates / non-finance articles already collected
     python ingest.py --reanalyze        # re-filter + re-extract queued articles after a prompt change
+    python ingest.py --since 2026-11-01 --until 2026-12-03   # past articles from a period, then extract
     python ingest.py --watch            # near-real-time: fetch + analyze every 15 minutes
     python ingest.py --watch --interval 10
 
@@ -216,8 +217,51 @@ def check_feeds(feeds, fetcher=fetch, show=12) -> None:
         print()
 
 
+def _new_stats() -> dict:
+    return {"feed_items": 0, "matched": 0, "already_had": 0, "blocked_by_robots": 0, "saved": 0, "errors": 0}
+
+
+def _process_items(conn, feed, items, stats, limit, fetcher, robots, delay) -> bool:
+    """Filter, dedupe and store one feed page's items. Returns False once the limit is reached."""
+    for item in items:
+        if stats["saved"] >= limit:
+            return False
+        if not item["link"]:
+            continue
+        reason = filter_reason(item["title"], item["summary"], needs_finance_check(feed))
+        if reason != "match":
+            # remember the headline (not the article) so people can sample-check what the rules drop
+            database.log_rejected_headline(conn, canonical_url(item["link"]), feed["name"],
+                                           item["title"], item["published"], reason)
+            continue
+        stats["matched"] += 1
+        item["link"] = canonical_url(item["link"])
+        # the same release often appears in several feeds, sometimes under different URLs
+        if database.article_exists(conn, item["link"]) or database.title_exists(conn, title_key(item["title"])):
+            stats["already_had"] += 1
+            continue
+        if not robots(item["link"]):
+            stats["blocked_by_robots"] += 1
+            continue
+        try:
+            text = extract_text(fetcher(item["link"]))
+            time.sleep(delay)
+        except Exception as e:
+            # e.g. 403: the site blocks article pages for bots. We don't work around it;
+            # we fall back to the headline and summary the site publishes in its own feed.
+            print(f"Article page unavailable ({e.__class__.__name__}); using feed summary: {item['title'][:70]}")
+            text = ""
+        if len(text) < 200:  # probably paywalled or empty page
+            text = f"{item['title']}\n\n{item['summary']}"
+        if database.add_article(conn, item["link"], item["title"], feed["name"], item["published"], text):
+            stats["saved"] += 1
+            print(f"Saved: {item['title'][:90]}")
+    return True
+
+
 def run_ingest(conn, feeds, limit=20, fetcher=fetch, robots=allowed_by_robots, delay=REQUEST_DELAY) -> dict:
-    stats = {"feed_items": 0, "matched": 0, "already_had": 0, "blocked_by_robots": 0, "saved": 0, "errors": 0}
+    """Read the latest items of every feed."""
+    stats = _new_stats()
     for feed in feeds:
         try:
             items = parse_feed(fetcher(feed["url"]))
@@ -226,40 +270,58 @@ def run_ingest(conn, feeds, limit=20, fetcher=fetch, robots=allowed_by_robots, d
             stats["errors"] += 1
             continue
         stats["feed_items"] += len(items)
+        if not _process_items(conn, feed, items, stats, limit, fetcher, robots, delay):
+            break
+    return stats
 
-        for item in items:
-            if stats["saved"] >= limit:
-                return stats
-            if not item["link"]:
-                continue
-            reason = filter_reason(item["title"], item["summary"], needs_finance_check(feed))
-            if reason != "match":
-                # remember the headline (not the article) so people can sample-check what the rules drop
-                database.log_rejected_headline(conn, canonical_url(item["link"]), feed["name"],
-                                               item["title"], item["published"], reason)
-                continue
-            stats["matched"] += 1
-            item["link"] = canonical_url(item["link"])
-            # the same release often appears in several feeds, sometimes under different URLs
-            if database.article_exists(conn, item["link"]) or database.title_exists(conn, title_key(item["title"])):
-                stats["already_had"] += 1
-                continue
-            if not robots(item["link"]):
-                stats["blocked_by_robots"] += 1
-                continue
+
+def page_url(feed_url: str, page: int) -> str:
+    """WordPress-style feed pagination: /feed/?paged=2 is the second page of older posts."""
+    if page == 1:
+        return feed_url
+    return f"{feed_url}{'&' if '?' in feed_url else '?'}paged={page}"
+
+
+def run_backfill(conn, feeds, since: str, until: str, max_pages=20, limit=200,
+                 fetcher=fetch, robots=allowed_by_robots, delay=REQUEST_DELAY) -> dict:
+    """Collect articles published between since and until (YYYY-MM-DD, inclusive).
+    Feeds marked "pageable" are read page by page, newest first, until posts are older than `since`.
+    Other feeds only expose their latest items, so only those inside the period are used.
+    Items without a date are skipped: we can't tell whether they're in the period."""
+    stats = _new_stats() | {"pages_read": 0, "outside_period": 0, "undated": 0}
+    for feed in feeds:
+        pages = max_pages if feed.get("pageable") else 1
+        previous_links = None
+        for page in range(1, pages + 1):
             try:
-                text = extract_text(fetcher(item["link"]))
-                time.sleep(delay)
+                items = parse_feed(fetcher(page_url(feed["url"], page)))
             except Exception as e:
-                # e.g. 403: the site blocks article pages for bots. We don't work around it;
-                # we fall back to the headline and summary the site publishes in its own feed.
-                print(f"Article page unavailable ({e.__class__.__name__}); using feed summary: {item['title'][:70]}")
-                text = ""
-            if len(text) < 200:  # probably paywalled or empty page
-                text = f"{item['title']}\n\n{item['summary']}"
-            if database.add_article(conn, item["link"], item["title"], feed["name"], item["published"], text):
-                stats["saved"] += 1
-                print(f"Saved: {item['title'][:90]}")
+                if page == 1:
+                    print(f"Feed failed: {feed['name']}: {e}")
+                    stats["errors"] += 1
+                break  # past the last page, or the site doesn't paginate
+            links = [i["link"] for i in items]
+            if not items or links == previous_links:
+                break  # empty page, or the site ignored ?paged= and returned the same items
+            previous_links = links
+            stats["pages_read"] += 1
+            stats["feed_items"] += len(items)
+
+            in_period = []
+            for item in items:
+                date = item["published"]
+                if not date or not re.match(r"\d{4}-\d{2}-\d{2}$", date):
+                    stats["undated"] += 1
+                elif since <= date <= until:
+                    in_period.append(item)
+                else:
+                    stats["outside_period"] += 1
+            if not _process_items(conn, feed, in_period, stats, limit, fetcher, robots, delay):
+                return stats
+            dated = [i["published"] for i in items if i["published"]]
+            if dated and max(dated) < since:
+                break  # the whole page is older than the period: stop going back
+            time.sleep(delay)
     return stats
 
 
@@ -413,6 +475,9 @@ def main():
                         help="re-run extraction on articles waiting in the queue (after a prompt change)")
     parser.add_argument("--cleanup", action="store_true",
                         help="mark duplicate and non-finance articles already collected")
+    parser.add_argument("--since", help="collect past articles from this date (YYYY-MM-DD)")
+    parser.add_argument("--until", help="... up to this date (YYYY-MM-DD, default today)")
+    parser.add_argument("--max-pages", type=int, default=20, help="feed pages to read back in --since mode")
     parser.add_argument("--watch", action="store_true", help="keep running: fetch + analyze on a schedule")
     parser.add_argument("--interval", type=int, default=15, help="minutes between checks in --watch mode")
     args = parser.parse_args()
@@ -429,6 +494,11 @@ def main():
         return
     if args.reanalyze:
         print(reanalyze(conn, limit=args.limit))
+        return
+    if args.since:
+        until = args.until or time.strftime("%Y-%m-%d")
+        print(run_backfill(conn, feeds, args.since, until, max_pages=args.max_pages, limit=max(args.limit, 200)))
+        print(run_analyze(conn, limit=max(args.limit, 200)))
         return
     if args.watch:
         print(f"Watching {len(feeds)} feed(s) every {max(args.interval, MIN_INTERVAL_MINUTES)} min. Ctrl+C to stop.")

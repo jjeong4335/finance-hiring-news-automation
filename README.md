@@ -82,6 +82,13 @@ python ingest.py --analyze --limit 5   # fetch up to 5 new people-move articles 
 ```
 Results wait in the Review Queue for approval.
 
+### 4a. Collect a past period
+In the app: **Past period** (next to Fetch & analyze) → pick the dates → **Collect period**. Or in the terminal:
+```bash
+python ingest.py --since 2026-11-01 --until 2026-12-03
+```
+Feeds marked `"pageable": true` in `feeds.json` (WordPress-style `?paged=2`, e.g. Hedgeweek, Hunt Scanlon) are read back page by page until posts are older than the start date. The others only expose their latest items, so only those inside the period are used. Undated items are skipped. The same filters, dedupe and AI extraction apply, and results land in the Review Queue. If a site ignores paging (returns the same page again), collection stops.
+
 ### 4b. Keep collecting automatically (near real time)
 ```bash
 python ingest.py --watch               # fetch + analyze every 15 minutes, Ctrl+C to stop

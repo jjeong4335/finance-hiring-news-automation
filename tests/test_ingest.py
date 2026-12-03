@@ -675,3 +675,68 @@ def test_app_and_watcher_can_write_at_the_same_time(tmp_path):
     threads = [threading.Thread(target=writer, args=(t,)) for t in "ab"]
     [t.start() for t in threads]; [t.join() for t in threads]
     assert errors == [] and database.rule_filter_stats(database.connect(path))["rejected_total"] == 100
+
+
+# ----- collecting a past period (backfill) -----
+def _rss(items):
+    body = "".join(
+        f"<item><title>{t}</title><link>https://example.com/{slug}</link>"
+        + (f"<pubDate>{d}</pubDate>" if d else "") + "</item>"
+        for t, slug, d in items)
+    return f'<?xml version="1.0"?><rss version="2.0"><channel><title>F</title>{body}</channel></rss>'
+
+
+PAGES = {
+    "feed": _rss([("Sample Capital hires Jane Example", "p1a", "Wed, 03 Dec 2026 10:00:00 GMT"),
+                  ("Demo Bank posts record quarter", "p1b", "Tue, 02 Dec 2026 10:00:00 GMT")]),
+    "feed?paged=2": _rss([("Test Fund hires Tom Test", "p2a", "Fri, 28 Nov 2026 10:00:00 GMT"),
+                          ("Undated Fund hires Ann Fixture", "p2b", None)]),
+    "feed?paged=3": _rss([("Old Fund hires Bob Sample", "p3a", "Mon, 10 Nov 2026 10:00:00 GMT")]),
+    "feed?paged=4": _rss([("Older Fund hires Cara Demo", "p4a", "Mon, 03 Nov 2026 10:00:00 GMT")]),
+}
+
+
+def _pages(url):
+    return PAGES.get(url, FIXTURE_PAGE)
+
+
+def test_backfill_reads_back_until_the_period_starts(tmp_path):
+    conn = database.connect(str(tmp_path / "bf.db"))
+    feed = {"name": "Hedgeweek", "url": "feed", "finance_only": True, "pageable": True}
+    stats = ingest.run_backfill(conn, [feed], "2026-11-20", "2026-12-03", fetcher=_pages,
+                                robots=lambda u: True, delay=0)
+    titles = sorted(a["title"] for a in database.list_articles(conn))
+    assert titles == ["Sample Capital hires Jane Example", "Test Fund hires Tom Test"]
+    assert stats["pages_read"] == 3          # page 3 is all older than the period -> stop, page 4 never read
+    assert stats["undated"] == 1 and stats["outside_period"] == 1
+
+
+def test_backfill_respects_the_end_date(tmp_path):
+    conn = database.connect(str(tmp_path / "bf2.db"))
+    feed = {"name": "Hedgeweek", "url": "feed", "finance_only": True, "pageable": True}
+    ingest.run_backfill(conn, [feed], "2026-11-01", "2026-11-30", fetcher=_pages, robots=lambda u: True, delay=0)
+    titles = sorted(a["title"] for a in database.list_articles(conn))
+    assert titles == ["Old Fund hires Bob Sample", "Older Fund hires Cara Demo", "Test Fund hires Tom Test"]
+
+
+def test_backfill_stops_if_site_ignores_paging(tmp_path):
+    conn = database.connect(str(tmp_path / "bf3.db"))
+    same = lambda url: PAGES["feed"] if url.startswith("feed") else FIXTURE_PAGE
+    feed = {"name": "X", "url": "feed", "finance_only": True, "pageable": True}
+    stats = ingest.run_backfill(conn, [feed], "2026-11-01", "2026-12-31", fetcher=same,
+                                robots=lambda u: True, delay=0)
+    assert stats["pages_read"] == 1
+
+
+def test_backfill_non_pageable_feed_reads_one_page(tmp_path):
+    conn = database.connect(str(tmp_path / "bf4.db"))
+    feed = {"name": "PRN", "url": "feed", "finance_only": True}
+    stats = ingest.run_backfill(conn, [feed], "2026-11-01", "2026-12-31", fetcher=_pages,
+                                robots=lambda u: True, delay=0)
+    assert stats["pages_read"] == 1
+
+
+def test_page_url():
+    assert ingest.page_url("https://x.com/feed/", 1) == "https://x.com/feed/"
+    assert ingest.page_url("https://x.com/feed/", 3) == "https://x.com/feed/?paged=3"
+    assert ingest.page_url("https://x.com/feed/?cat=2", 2) == "https://x.com/feed/?cat=2&paged=2"

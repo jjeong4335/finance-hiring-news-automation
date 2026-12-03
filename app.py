@@ -12,7 +12,7 @@ Run with:  streamlit run app.py
 """
 
 import json
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -108,8 +108,9 @@ if st.session_state.get("flash"):
 queue = database.pending_moves(conn)
 flagged_total = sum(1 for r in queue if r["needs_review"])
 
-bar_title, bar_mode, bar_fetch, bar_info = st.columns([3.2, 1.6, 1.6, 2.4], vertical_alignment="center")
-bar_title.markdown("## Financial Talent Intelligence")
+bar_title, bar_mode, bar_fetch, bar_period, bar_info = st.columns([3.2, 1.6, 1.5, 1.3, 2.2],
+                                                                vertical_alignment="center")
+bar_title.markdown("### Financial Talent Intelligence")
 mode = bar_mode.segmented_control("Mode", ["Live", "Cached demo"], default="Live", key="mode",
                                   label_visibility="collapsed")
 live = mode != "Cached demo"
@@ -123,6 +124,27 @@ if live and bar_fetch.button("Fetch & analyze", type="primary", width="stretch",
     flash(f"{fetched['saved']} new article(s) · {analyzed['extracted']} with moves · "
           f"{analyzed['errors']} error(s)")
     st.rerun()
+if live:
+    with bar_period.popover("Past period", width="stretch", help="Collect articles published in a date range"):
+        today = date.today()
+        period = st.date_input("Published between", value=(today - timedelta(days=14), today),
+                               max_value=today, format="YYYY-MM-DD")
+        pages = st.number_input("Max feed pages to read back", min_value=1, max_value=50, value=10,
+                                help="Only some feeds can be read back (marked pageable in feeds.json)")
+        st.caption("Reads feeds back to the start date, keeps people-move articles from the period, "
+                   "then runs the AI on them. Allow a few seconds per article.")
+        if st.button("Collect period", type="primary", width="stretch",
+                     disabled=not (isinstance(period, tuple) and len(period) == 2)):
+            import ingest
+            since, until = (d.isoformat() for d in period)
+            with st.spinner(f"Collecting {since} to {until}..."):
+                got = ingest.run_backfill(conn, ingest.load_feeds(), since, until, max_pages=int(pages))
+            with st.spinner("Extracting people moves..."):
+                done = ingest.run_analyze(conn, limit=200)
+            flash(f"{since} to {until}: {got['pages_read']} feed page(s), {got['saved']} new article(s), "
+                  f"{done['extracted']} with moves, {done['errors']} error(s)")
+            st.rerun()
+
 bar_info.caption(
     f"Queue **{len(queue)}** · ⚠️ **{flagged_total}**  \n"
     + (f"`{get_provider()}` · `{get_model_name()}`" if live else "Cached demo: no live API calls")
