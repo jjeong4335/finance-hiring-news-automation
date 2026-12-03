@@ -151,6 +151,15 @@ python evaluate.py
 After a good live run, click **Save as demo cache**. Then **Cached demo (no live API call)** in the sidebar replays that real result, clearly labeled. Use it if the network or API fails during a presentation.
 
 ## Evaluation
+Two complementary measurements:
+
+**A. From everyday review (no labeling needed).** Every Save/Discard in the Review Queue is logged next to the AI's original output (`review_log` table). The *AI quality from reviews* panel, or:
+```bash
+python evaluate.py --reviews
+```
+reports precision (share of AI moves people kept), how often each field was corrected, and whether ⚠️ flags predict discards. It can't see moves the AI never extracted. For that, use the spot-check panel and B.
+
+**B. Against a hand-labeled set (measures recall too).**
 1. Label moves by hand in `data/ground_truth.json`, keyed by a sample id from `data/articles.json` or by an inbox article's URL (see the `_example` entry). The model never writes ground truth.
 2. Run:
 ```bash

@@ -129,12 +129,12 @@ if live:
             hide_index=True,
             width="stretch",
             # new key whenever the queue changes, so old ticks/edits never land on different rows
-            key="queue_" + str(abs(hash(tuple((r["article_id"], r["move_idx"], r["full_name"]) for r in queue)))),
+            key="queue_" + str(abs(hash(tuple(r["move_id"] for r in queue)))),
             column_config={
                 "approve": st.column_config.CheckboxColumn("✔ approve"),
                 "needs_review": st.column_config.CheckboxColumn("⚠️"),
                 "article_id": None,
-                "move_idx": None,
+                "move_id": None,
                 "source_name": None,
                 "source_url": st.column_config.LinkColumn("source"),
                 "movement_type": st.column_config.SelectboxColumn(
@@ -153,6 +153,28 @@ if live:
             n = database.discard_queue_rows(conn, unchecked)
             st.session_state["queue_msg"] = f"Discarded {n} row(s)."
             st.rerun()
+
+# ---------- AI quality measured from review decisions ----------
+if live:
+    qm = database.review_metrics(conn)
+    with st.expander(f"AI quality from reviews ({qm['reviewed']} moves reviewed)"):
+        if not qm["reviewed"]:
+            st.caption("Numbers appear after you save or discard rows in the Review Queue.")
+        else:
+            pct = lambda v: "n/a" if v is None else f"{v:.0%}"
+            a, b, c, d = st.columns(4)
+            a.metric("Precision (kept / reviewed)", pct(qm["precision"]), help="Share of AI-extracted moves people kept")
+            b.metric("Kept with no edits", pct(qm["saved_without_any_edit"]))
+            c.metric("⚠️ rows discarded", pct(qm["flagged"]["discard_rate"]),
+                     help=f"Of {qm['flagged']['count']} rows the AI or evidence check flagged")
+            d.metric("Unflagged rows discarded", pct(qm["unflagged"]["discard_rate"]),
+                     help=f"Of {qm['unflagged']['count']} rows that looked fine")
+            st.caption("How often reviewers corrected each field on rows they kept:")
+            rates = {f: v for f, v in qm["field_correction_rate"].items() if v is not None}
+            st.bar_chart(pd.Series(rates, name="correction rate"), color="#1F3A5F", horizontal=True)
+            st.caption(f"Based on {qm['saved']} kept and {qm['discarded']} discarded rows. "
+                       "Moves the AI never extracted don't show up here; use the spot-check panel "
+                       "and evaluate.py for those.")
 
 # ---------- Spot-check what the filters rejected ----------
 if live:

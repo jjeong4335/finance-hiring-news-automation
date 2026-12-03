@@ -160,7 +160,7 @@ def test_bulk_approve_keeps_flagged_rows_pending(tmp_path):
     assert set(saved["new_firm"]) == {"Sample Capital"}          # normalized on save
     remaining = database.pending_moves(conn)
     assert [r["full_name"] for r in remaining] == ["B Two"]
-    assert remaining[0]["move_idx"] == 0                          # indexes rebuilt
+    assert remaining[0]["move_id"] == rows[2]["move_id"]          # same id before and after
     statuses = dict(conn.execute("SELECT id, status FROM articles").fetchall())
     assert statuses == {1: "extracted", 2: "reviewed"}
 
@@ -440,3 +440,44 @@ def test_old_articles_table_gets_audit_column(tmp_path):
     database.set_article_result(conn, 1, "no_moves", "{}")
     database.confirm_rejection(conn, 1)
     assert database.audit_stats(conn)["no_moves"] == {"checked": 1, "restored": 0}
+
+
+# ----- AI quality from review decisions -----
+def test_review_metrics_from_queue_decisions(tmp_path):
+    conn = _queue_db(tmp_path)                       # A One, B Two (flagged), C Three
+    rows = {r["full_name"]: r for r in database.pending_moves(conn)}
+    edited_a = rows["A One"] | {"new_title": "Senior PM", "desk_or_team": "Macro"}
+    database.approve_queue_rows(conn, [edited_a, rows["C Three"]])
+    database.discard_queue_rows(conn, [rows["B Two"]])
+    m = database.review_metrics(conn)
+    assert (m["reviewed"], m["saved"], m["discarded"]) == (3, 2, 1)
+    assert m["precision"] == 0.667
+    assert m["saved_without_any_edit"] == 0.5
+    assert m["field_correction_rate"]["new_title"] == 0.5
+    assert m["field_correction_rate"]["full_name"] == 0.0
+    assert m["flagged"] == {"count": 1, "discard_rate": 1.0}
+    assert m["unflagged"] == {"count": 2, "discard_rate": 0.0}
+
+
+def test_review_metrics_ignore_empty_vs_none(tmp_path):
+    conn = _queue_db(tmp_path)
+    row = database.pending_moves(conn)[0] | {"location": "", "desk_or_team": float("nan")}  # editor artifacts
+    database.approve_queue_rows(conn, [row])
+    assert database.review_metrics(conn)["saved_without_any_edit"] == 1.0
+
+
+def test_review_metrics_empty(tmp_path):
+    m = database.review_metrics(database.connect(str(tmp_path / "e.db")))
+    assert m["reviewed"] == 0 and m["precision"] is None
+
+
+
+def test_stale_rows_still_hit_the_right_move(tmp_path):
+    """Rows picked before another action on the same article must still log/remove the right move."""
+    conn = _queue_db(tmp_path)
+    rows = {r["full_name"]: r for r in database.pending_moves(conn)}   # snapshot
+    database.approve_queue_rows(conn, [rows["A One"]])                 # same article as B Two
+    database.discard_queue_rows(conn, [rows["B Two"]])                 # stale snapshot row
+    assert [r["full_name"] for r in database.pending_moves(conn)] == ["C Three"]
+    logged = [json.loads(a)["full_name"] for (a,) in conn.execute("SELECT ai_json FROM review_log")]
+    assert logged == ["A One", "B Two"]

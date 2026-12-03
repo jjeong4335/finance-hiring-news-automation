@@ -3,6 +3,7 @@
 import json
 import re
 import sqlite3
+import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -61,10 +62,28 @@ CREATE TABLE IF NOT EXISTS articles (
 """
 
 
+CREATE_REVIEW_LOG = """
+CREATE TABLE IF NOT EXISTS review_log (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    article_id   INTEGER,
+    action       TEXT NOT NULL,      -- saved | discarded
+    ai_flagged   INTEGER NOT NULL,   -- 1 if the AI/evidence check marked the row needs_review
+    ai_json      TEXT NOT NULL,      -- the move exactly as the AI produced it
+    final_json   TEXT,               -- the row as the reviewer saved it (null when discarded)
+    reviewed_at  TEXT NOT NULL
+)
+"""
+
+# fields a reviewer can correct; evidence is read-only in the queue
+REVIEWED_FIELDS = ["full_name", "previous_firm", "previous_title", "new_firm", "new_title",
+                   "desk_or_team", "movement_type", "location"]
+
+
 def connect(path: str = DB_PATH) -> sqlite3.Connection:
     conn = sqlite3.connect(path, check_same_thread=False)
     conn.execute(CREATE_TABLE)
     conn.execute(CREATE_ARTICLES)
+    conn.execute(CREATE_REVIEW_LOG)
     # migration: older databases were created before desk_or_team existed
     columns = [row[1] for row in conn.execute("PRAGMA table_info(moves)")]
     if "desk_or_team" not in columns:
@@ -113,7 +132,18 @@ def list_articles(conn, statuses=("new", "extracted", "missed", "error")) -> lis
     return [dict(zip(cols, r)) for r in cur.fetchall()]
 
 
+def _with_move_ids(extraction_json):
+    """Give every extracted move a permanent id, so review actions never depend on list positions."""
+    if not extraction_json:
+        return extraction_json
+    payload = json.loads(extraction_json)
+    for move in payload.get("moves", []):
+        move.setdefault("move_id", uuid.uuid4().hex[:12])
+    return json.dumps(payload)
+
+
 def set_article_result(conn, article_id: int, status: str, extraction_json=None, error=None):
+    extraction_json = _with_move_ids(extraction_json)
     with conn:
         conn.execute(
             "UPDATE articles SET status = ?, extraction_json = ?, error = ? WHERE id = ?",
@@ -193,17 +223,23 @@ def moves_for_person(conn, full_name: str) -> list[dict]:
 
 
 # ---------- bulk review queue ----------
-QUEUE_SOURCE_FIELDS = ["article_id", "move_idx", "article_title", "source_name", "source_url", "publication_date"]
+QUEUE_SOURCE_FIELDS = ["article_id", "move_id", "article_title", "source_name", "source_url", "publication_date"]
 
 
 def pending_moves(conn) -> list[dict]:
     """Every AI-extracted move still waiting for review, across all articles, one row per move."""
     rows = []
     for art in list_articles(conn, statuses=("extracted",)):
-        moves = json.loads(art["extraction_json"] or "{}").get("moves", [])
-        for idx, move in enumerate(moves):
+        payload = json.loads(art["extraction_json"] or "{}")
+        if any("move_id" not in m for m in payload.get("moves", [])):  # results stored before ids existed
+            with conn:
+                conn.execute("UPDATE articles SET extraction_json = ? WHERE id = ?",
+                             (_with_move_ids(json.dumps(payload)), art["id"]))
+            payload = json.loads(conn.execute("SELECT extraction_json FROM articles WHERE id = ?",
+                                              (art["id"],)).fetchone()[0])
+        for move in payload.get("moves", []):
             rows.append(
-                {"article_id": art["id"], "move_idx": idx, "article_title": art["title"],
+                {"article_id": art["id"], "move_id": move["move_id"], "article_title": art["title"],
                  "source_name": art["source_name"], "source_url": art["url"],
                  "publication_date": art["publication_date"]}
                 | {f: move.get(f) for f in MOVE_FIELDS}
@@ -212,11 +248,11 @@ def pending_moves(conn) -> list[dict]:
     return rows
 
 
-def _remove_from_queue(conn, article_id: int, indexes: set[int]):
+def _remove_from_queue(conn, article_id: int, move_ids: set[str]):
     """Drop handled moves from an article's pending list; mark the article reviewed when none are left."""
     art = conn.execute("SELECT extraction_json FROM articles WHERE id = ?", (article_id,)).fetchone()
     payload = json.loads(art[0] or "{}")
-    remaining = [m for i, m in enumerate(payload.get("moves", [])) if i not in indexes]
+    remaining = [m for m in payload.get("moves", []) if m.get("move_id") not in move_ids]
     payload["moves"] = remaining
     status = "extracted" if remaining else "reviewed"
     with conn:
@@ -231,24 +267,83 @@ def _group_by_article(rows: list[dict]) -> dict[int, list[dict]]:
     return groups
 
 
+def _ai_original(conn, article_id: int, move_id: str) -> dict:
+    raw = conn.execute("SELECT extraction_json FROM articles WHERE id = ?", (article_id,)).fetchone()[0]
+    return next((m for m in json.loads(raw or "{}").get("moves", []) if m.get("move_id") == move_id), {})
+
+
+def _log_reviews(conn, group: list[dict], action: str):
+    """Record what the AI produced next to what the person decided. Must run before the
+    rows are removed from the queue, while the AI originals are still there."""
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    with conn:
+        for row in group:
+            ai = _ai_original(conn, int(row["article_id"]), row["move_id"])
+            final = {f: _clean(row.get(f)) for f in REVIEWED_FIELDS} if action == "saved" else None
+            conn.execute(
+                "INSERT INTO review_log (article_id, action, ai_flagged, ai_json, final_json, reviewed_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (int(row["article_id"]), action, int(bool(ai.get("needs_review"))), json.dumps(ai),
+                 json.dumps(final) if final is not None else None, now),
+            )
+
+
 def approve_queue_rows(conn, rows: list[dict]) -> tuple[int, int]:
     """Save the given (possibly edited) queue rows, then remove them from the queue.
     Returns (inserted, skipped)."""
     inserted = skipped = 0
     for article_id, group in _group_by_article(rows).items():
+        _log_reviews(conn, group, "saved")
         first = group[0]
         ins, skp = save_moves(conn, group, first.get("source_name"), first.get("source_url"),
                               first.get("publication_date"))
         inserted, skipped = inserted + ins, skipped + skp
-        _remove_from_queue(conn, article_id, {int(r["move_idx"]) for r in group})
+        _remove_from_queue(conn, article_id, {r["move_id"] for r in group})
     return inserted, skipped
 
 
 def discard_queue_rows(conn, rows: list[dict]) -> int:
     """Reject rows without saving them."""
     for article_id, group in _group_by_article(rows).items():
-        _remove_from_queue(conn, article_id, {int(r["move_idx"]) for r in group})
+        _log_reviews(conn, group, "discarded")
+        _remove_from_queue(conn, article_id, {r["move_id"] for r in group})
     return len(rows)
+
+
+def _rate(part: int, whole: int):
+    return round(part / whole, 3) if whole else None
+
+
+def review_metrics(conn) -> dict:
+    """AI quality as measured by reviewers' decisions in the Review Queue.
+    precision: share of AI-extracted moves people kept.
+    field_correction_rate: among kept moves, how often people changed each field.
+    Moves the AI never extracted can't appear here (recall needs evaluate.py or the spot-check)."""
+    logs = conn.execute("SELECT action, ai_flagged, ai_json, final_json FROM review_log").fetchall()
+    saved = [r for r in logs if r[0] == "saved"]
+    flagged = [r for r in logs if r[1]]
+    unflagged = [r for r in logs if not r[1]]
+
+    corrections = {f: 0 for f in REVIEWED_FIELDS}
+    for _, _, ai_json, final_json in saved:
+        ai, final = json.loads(ai_json), json.loads(final_json)
+        for f in REVIEWED_FIELDS:
+            if _clean(ai.get(f)) != _clean(final.get(f)):
+                corrections[f] += 1
+
+    return {
+        "reviewed": len(logs),
+        "saved": len(saved),
+        "discarded": len(logs) - len(saved),
+        "precision": _rate(len(saved), len(logs)),
+        "saved_without_any_edit": _rate(sum(
+            all(_clean(json.loads(a).get(f)) == _clean(json.loads(fj).get(f)) for f in REVIEWED_FIELDS)
+            for _, _, a, fj in saved), len(saved)),
+        "field_correction_rate": {f: _rate(n, len(saved)) for f, n in corrections.items()},
+        "flagged": {"count": len(flagged), "discard_rate": _rate(sum(r[0] == "discarded" for r in flagged), len(flagged))},
+        "unflagged": {"count": len(unflagged),
+                      "discard_rate": _rate(sum(r[0] == "discarded" for r in unflagged), len(unflagged))},
+    }
 
 
 # ---------- spot-checking what the filters rejected ----------
@@ -288,7 +383,8 @@ def restore_article(conn, article_id: int) -> str:
         new_status, place = "missed", "Single Article Analyzer"
     with conn:
         conn.execute("UPDATE articles SET status = ?, extraction_json = ?, audit = ? WHERE id = ?",
-                     (new_status, json.dumps(payload) if moves else raw, f"restored:{status}", article_id))
+                     (new_status, _with_move_ids(json.dumps(payload)) if moves else raw,
+                      f"restored:{status}", article_id))
     return place
 
 

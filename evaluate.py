@@ -104,7 +104,22 @@ def run_predictions(article_ids: list[str]) -> dict:
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--cached", action="store_true", help="re-score saved predictions without API calls")
+    parser.add_argument("--reviews", action="store_true",
+                        help="report AI quality from Review Queue decisions (no labeling needed)")
     args = parser.parse_args()
+
+    if args.reviews:
+        import database
+        m = database.review_metrics(database.connect())
+        print(f"Reviewed {m['reviewed']} moves: {m['saved']} kept, {m['discarded']} discarded")
+        print(f"Precision (kept / reviewed): {m['precision']}")
+        print(f"Kept with no edits:          {m['saved_without_any_edit']}")
+        print(f"Flagged rows discarded:      {m['flagged']['discard_rate']} (of {m['flagged']['count']})")
+        print(f"Unflagged rows discarded:    {m['unflagged']['discard_rate']} (of {m['unflagged']['count']})")
+        print("Field correction rate on kept rows:")
+        for f, v in m["field_correction_rate"].items():
+            print(f"  {f:15s} {v}")
+        return
 
     truth = {k: v for k, v in json.loads(TRUTH_PATH.read_text(encoding="utf-8")).items() if not k.startswith("_")}
     if not truth:
