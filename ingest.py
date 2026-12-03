@@ -235,15 +235,19 @@ def watch(conn, feeds, interval_minutes=15, limit=20, max_cycles=None, sleep=tim
     try:
         while max_cycles is None or cycles < max_cycles:
             started = time.strftime("%Y-%m-%d %H:%M:%S")
+            print(f"[{started}] checking feeds...", flush=True)
             try:
                 fetched = ingest_fn()
                 analyzed = analyze_fn() if fetched.get("saved") else {"extracted": 0}
                 print(f"[{started}] new articles: {fetched.get('saved', 0)}, "
-                      f"with moves: {analyzed.get('extracted', 0)}")
+                      f"with moves: {analyzed.get('extracted', 0)}, feed errors: {fetched.get('errors', 0)}",
+                      flush=True)
             except Exception as e:  # one bad cycle must not stop the watcher
                 print(f"[{started}] cycle failed: {e}")
             cycles += 1
             if max_cycles is None or cycles < max_cycles:
+                next_run = time.strftime("%H:%M", time.localtime(time.time() + interval_minutes * 60))
+                print(f"Waiting. Next check at {next_run} (Ctrl+C to stop)", flush=True)
                 sleep(interval_minutes * 60)
     except KeyboardInterrupt:
         print("Stopped.")
