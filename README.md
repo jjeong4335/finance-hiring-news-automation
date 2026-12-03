@@ -20,8 +20,22 @@ Executive-search research teams read newsletters and press releases every day an
 ## Architecture
 ```mermaid
 flowchart LR
-    A[News feeds] --> B{Rule filter} --> C[AI extract] --> D{Evidence check} --> E[Human review] --> F[(SQLite)]
-    F --> G[Results · Excel · Accuracy]
+    subgraph Sources
+        S1["Hedgeweek<br/>hedge funds · asset managers"]
+        S2["Hunt Scanlon<br/>executive search news"]
+        S3["PR Newswire<br/>Personnel · Banking"]
+    end
+    S1 & S2 & S3 --> I["ingest.py<br/>RSS · watch · backfill ·<br/>robots.txt · retries ·<br/>dedupe by URL"]
+    I --> RF{"Rule filter<br/>move verb in headline<br/>+ finance signal"}
+    RF -- "skipped" --> SK[("Skipped headlines")]
+    SK -- "spot-check<br/>person or AI" --> RF
+    RF -- "kept" --> EX["extractor.py<br/>Claude or Gemini ·<br/>forced JSON · retries ·<br/>prompt version"]
+    EX --> EV["schemas.py + evidence check<br/>quote must exist ·<br/>no_moves · not_finance ·<br/>background flags"]
+    EV --> RV["Review UI (app.py)<br/>approve · edit · reject ·<br/>undo · ⌥ shortcuts"]
+    RV -- "approved" --> DB[("SQLite<br/>moves · articles ·<br/>review_log · feed_log<br/>+ firm_names.py")]
+    DB --> OUT["Results · desk map ·<br/>Excel export · bio drafts"]
+    DB --> QA["evaluate.py<br/>ground-truth accuracy ·<br/>reviewer metrics"]
+    DB --> ML["training_data.py<br/>human-labeled JSONL"]
 ```
 
 | File | Role |
