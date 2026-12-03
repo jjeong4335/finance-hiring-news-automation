@@ -35,7 +35,8 @@ st.markdown(
 def load_articles() -> list[dict]:
     if not ARTICLES_PATH.exists():
         return []
-    return json.loads(ARTICLES_PATH.read_text(encoding="utf-8"))
+    # skip placeholders whose text hasn't been pasted in yet
+    return [a for a in json.loads(ARTICLES_PATH.read_text(encoding="utf-8")) if a.get("text", "").strip()]
 
 
 def load_demo_cache():

@@ -78,6 +78,9 @@ def run_predictions(article_ids: list[str]) -> dict:
     articles = {a["id"]: a for a in json.loads(ARTICLES_PATH.read_text(encoding="utf-8"))}
     predictions, timing = {}, {}
     for aid in article_ids:
+        if not articles.get(aid, {}).get("text", "").strip():
+            print(f"{aid}: skipped (no article text yet)")
+            continue
         out = extract_moves(articles[aid]["text"])
         predictions[aid] = [m.model_dump() for m in out.moves]
         timing[aid] = {"seconds": out.seconds, "input_tokens": out.input_tokens, "output_tokens": out.output_tokens}
