@@ -18,15 +18,37 @@ Executive-search research teams read newsletters and press releases every day an
 | 5. Measure | `evaluate.py` scores extraction against hand-labeled ground truth |
 
 ## Architecture
-```
-RSS feeds ──> ingest.py ──(people-move + finance filter, robots.txt, dedupe by URL)──> SQLite inbox
-                                                                                         │
-article text ──> extractor.py ──> Claude or Gemini (structured JSON) ──> schemas.py (Pydantic)
-                                                                              │
-                                                            evidence check (quote must exist)
-                                                                              │
-app.py: review & edit ──approve──> database.py + firm_names.py ──> dashboard, desk map, Excel
-evaluate.py: per-field accuracy vs human-labeled ground truth
+```mermaid
+flowchart TD
+    subgraph C["1 · Collect (automatic)"]
+        A["📰 News feeds<br/>Hedgeweek · Hunt Scanlon · PR Newswire"] --> B["ingest.py<br/>fetch · robots.txt · dedupe by URL"]
+        B --> F{"Rule filter<br/>move verb in headline<br/>+ finance signal"}
+        F -- "skipped" --> S1[("Skipped headlines<br/>spot-check by person or AI")]
+    end
+    subgraph X["2 · Extract (AI)"]
+        F -- "kept" --> E["extractor.py<br/>Claude or Gemini"]
+        E --> P["schemas.py<br/>structured fields (Pydantic)"]
+        P --> V{"Evidence check<br/>quote must be in article"}
+    end
+    subgraph R["3 · Review (person)"]
+        V --> Q["app.py · Review<br/>approve · edit · reject · undo"]
+        Q -- "approve" --> D[("database.py · SQLite<br/>+ firm_names.py")]
+    end
+    subgraph O["4 · Use"]
+        D --> O1["Results<br/>net hiring · desk map"]
+        D --> O2["📊 Excel export"]
+        D --> O3["evaluate.py<br/>AI accuracy"]
+        D --> O4["training_data.py<br/>labeled datasets"]
+    end
+    S1 -. "filter mistakes" .-> F
+    Q -. "reviewer decisions" .-> O3
+
+    classDef ai fill:#DCE7F5,stroke:#1F3A5F,color:#0F2440
+    classDef human fill:#FFF7E6,stroke:#E8833A,color:#7A4B00
+    classDef store fill:#F6F7F9,stroke:#6B7280
+    class E,P,V ai
+    class Q human
+    class D,S1 store
 ```
 
 | File | Role |
