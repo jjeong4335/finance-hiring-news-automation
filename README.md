@@ -188,7 +188,7 @@ Reports name recall, extra (unsupported) moves, and per-field accuracy (previous
 1. **Rules** (`ingest.py`, free): keep items whose **headline** has a job-change verb (hires, joins, departs, appoints, promotes, retires...) and, for general newswires, a financial-services signal. Job titles alone ("head of", "partner") don't count, because they appear in almost every finance story. Drop earnings releases, healthcare and advice pieces. This stage favors recall: it's better to let a few extra articles through than to miss real moves.
 2. **LLM** (`extractor.py`, paid per call): extracts only people whose job changes (people who are merely quoted or mentioned are excluded) and decides whether each firm is financial services. Articles where every move is outside finance never reach the Review Queue. Mixed articles keep the non-finance rows unticked and flagged.
 3. **People** review only the flagged rows.
-4. **People spot-check the rejections.** The *Filtered out — spot-check* panel lists articles the AI or the rules removed. Mark each one **Correct** or **Restore**. Restored AI results return to the Review Queue (flagged); otherwise the article opens in the Single Article Analyzer for a manual pass. The panel shows each stage's miss rate (e.g. "1/12 wrong"), a direct measure of what the filters lose.
+4. **People spot-check the rejections.** Headlines dropped by the rules are logged (headline and link only) and shown as a random sample. Each one marked **Missed** is fetched into the inbox, and the panel estimates how many real moves the rules drop overall. For articles removed later: The *Filtered out — spot-check* panel lists articles the AI or the rules removed. Mark each one **Correct** or **Restore**. Restored AI results return to the Review Queue (flagged); otherwise the article opens in the Single Article Analyzer for a manual pass. The panel shows each stage's miss rate (e.g. "1/12 wrong"), a direct measure of what the filters lose.
 
 After changing the rules or the prompt, `python ingest.py --reanalyze` re-filters and re-extracts everything still waiting in the queue.
 
@@ -213,7 +213,6 @@ After changing the rules or the prompt, `python ingest.py --reanalyze` re-filter
 
 ## Known limitations
 - Small dataset. The dashboard reflects collected news only, not the whole market.
-- Headlines rejected by the rules during collection are not stored, so they can't be spot-checked in the app; `python ingest.py --check` shows them. Rule rejections made by `--cleanup` / `--reanalyze` are stored and can be checked.
 - "Real time" means polling every few minutes. The wires don't push to us. Latency is the poll interval plus the time the wire takes to publish.
 - Keyword filtering can miss moves with unusual wording, or let in non-finance releases. Review catches these.
 - Exact-match scoring is strict ("MD" vs "Managing Director" counts as wrong).

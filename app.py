@@ -198,6 +198,34 @@ if live:
         if len(rejected) > 30:
             st.caption(f"Showing 30 of {len(rejected)}. Checking a sample is enough to estimate the miss rate.")
 
+        st.markdown("**Headlines the rule filter dropped** (random sample, headline only)")
+        rf = database.rule_filter_stats(conn)
+        if rf["checked"]:
+            st.caption(f"{rf['missed']} of {rf['checked']} checked were real finance people moves "
+                       f"({rf['miss_rate']:.0%}). Estimated missed in all {rf['rejected_total']} "
+                       f"dropped headlines: about {rf['estimated_missed']}.")
+        else:
+            st.caption(f"{rf['rejected_total']} headlines dropped so far. Check a few to estimate what the rules miss.")
+        if "headline_sample" not in st.session_state:
+            st.session_state["headline_sample"] = database.sample_rejected_headlines(conn, 10)
+        for row in st.session_state["headline_sample"]:
+            h1, h2, h3 = st.columns([7, 1, 1])
+            h1.markdown(f"[{row['title']}]({row['link']})  \n:gray[{row['feed']} · {row['reason']}]")
+            if h2.button("Correct", key=f"hok_{row['id']}"):
+                database.audit_rejected_headline(conn, row["id"], "correct")
+                st.session_state["headline_sample"].remove(row)
+                st.rerun()
+            if h3.button("Missed", key=f"hmiss_{row['id']}", help="A real finance people move: fetch it for extraction"):
+                import ingest
+                database.audit_rejected_headline(conn, row["id"], "missed")
+                ingest.restore_headline(conn, row)
+                st.session_state["headline_sample"].remove(row)
+                st.session_state["queue_msg"] = "Added to the inbox. Run AI on new articles to extract it."
+                st.rerun()
+        if st.button("New sample"):
+            st.session_state["headline_sample"] = database.sample_rejected_headlines(conn, 10)
+            st.rerun()
+
 # ---------- Single article ----------
 st.header("Single Article Analyzer")
 

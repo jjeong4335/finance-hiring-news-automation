@@ -39,7 +39,9 @@ MAX_TEXT_CHARS = 6000
 # Verbs that announce a change of job. Checked in the HEADLINE only: job titles like "head of" or
 # "partner" appear in almost every finance story, so they are not evidence of a move.
 MOVE_PATTERN = re.compile(
-    r"\b(appoint\w*|names?|named|hires?|hired|hiring|join\w*|promot\w*|"
+    # "hires"/"hired" but not bare "hire"/"hiring" ("harder to hire", "hiring spree");
+    # "joins"/"joined" but not "joint" ("joint venture")
+    r"\b(appoint\w*|names?|named|hires|hired|joins|joined|joining|to join|promot\w*|"
     r"retires?|retired|retiring|steps? down|stepping down|successor|succeed\w*|elevat\w*|"
     r"welcomes?|adds?|added|taps|tapped|recruits?|recruited|poach\w*|lures?|snags?|"
     r"departs?|departing|departure|leaves|leaving|to leave|exits?|exiting|quits?|resigns?|resigned|"
@@ -61,7 +63,9 @@ FIRM_NAME_PATTERN = re.compile(
 # ...and not an earnings release, a healthcare company, or advice content.
 EXCLUDE_PATTERN = re.compile(
     r"\b(financial results|quarter(ly)? results|earnings|therapeutics|pharma\w*|biotech\w*|medical|"
-    r"clinical|oncology|retirees|tips|what \w+ should)\b",
+    r"clinical|oncology|retirees|tips|what \w+ should|"
+    # demands and opinions about someone's job are not moves
+    r"calls? for|urges?|demands?|pushes for|should (step down|resign|leave))\b",
     re.IGNORECASE,
 )
 
@@ -226,7 +230,13 @@ def run_ingest(conn, feeds, limit=20, fetcher=fetch, robots=allowed_by_robots, d
         for item in items:
             if stats["saved"] >= limit:
                 return stats
-            if not item["link"] or not is_people_move(item["title"], item["summary"], needs_finance_check(feed)):
+            if not item["link"]:
+                continue
+            reason = filter_reason(item["title"], item["summary"], needs_finance_check(feed))
+            if reason != "match":
+                # remember the headline (not the article) so people can sample-check what the rules drop
+                database.log_rejected_headline(conn, canonical_url(item["link"]), feed["name"],
+                                               item["title"], item["published"], reason)
                 continue
             stats["matched"] += 1
             item["link"] = canonical_url(item["link"])
@@ -292,6 +302,20 @@ def run_analyze(conn, limit=20, extractor=None, delay=4) -> dict:
             print(f"Error: {art['title'][:80]}: {e}")
         time.sleep(delay)  # free-tier rate limits
     return stats
+
+
+def restore_headline(conn, row: dict, fetcher=fetch, robots=None) -> bool:
+    """A person says a rejected headline was a real move: fetch it into the inbox for extraction."""
+    robots = robots or allowed_by_robots
+    text = ""
+    if robots(row["link"]):
+        try:
+            text = extract_text(fetcher(row["link"]))
+        except Exception:
+            text = ""
+    if len(text) < 200:
+        text = row["title"]
+    return database.add_article(conn, row["link"], row["title"], row["feed"], row["published"], text)
 
 
 def cleanup(conn, feeds=None) -> dict:

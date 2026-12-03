@@ -89,6 +89,13 @@ def _quality_table(conn) -> pd.DataFrame:
         label = database.REJECTION_LABELS[stage]
         rows.append(("Filter spot-check", f"{label}: checked", counts["checked"]))
         rows.append(("Filter spot-check", f"{label}: wrongly rejected", counts["restored"]))
+    rf = database.rule_filter_stats(conn)
+    rows += [
+        ("Rule filter spot-check", "Headlines dropped by rules", rf["rejected_total"]),
+        ("Rule filter spot-check", "Dropped headlines checked", rf["checked"]),
+        ("Rule filter spot-check", "Checked that were real moves (miss rate)", rf["miss_rate"]),
+        ("Rule filter spot-check", "Estimated real moves dropped", rf["estimated_missed"]),
+    ]
     return pd.DataFrame(rows, columns=["area", "metric", "value"])
 
 

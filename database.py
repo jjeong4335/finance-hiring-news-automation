@@ -74,6 +74,19 @@ CREATE TABLE IF NOT EXISTS review_log (
 )
 """
 
+CREATE_FEED_LOG = """
+CREATE TABLE IF NOT EXISTS feed_log (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    link       TEXT NOT NULL UNIQUE,
+    feed       TEXT,
+    title      TEXT,
+    published  TEXT,
+    reason     TEXT NOT NULL,     -- why the rule filter rejected the headline
+    seen_at    TEXT NOT NULL,
+    audit      TEXT               -- human check: correct | missed
+)
+"""
+
 # fields a reviewer can correct; evidence is read-only in the queue
 REVIEWED_FIELDS = ["full_name", "previous_firm", "previous_title", "new_firm", "new_title",
                    "desk_or_team", "movement_type", "location"]
@@ -84,6 +97,7 @@ def connect(path: str = DB_PATH) -> sqlite3.Connection:
     conn.execute(CREATE_TABLE)
     conn.execute(CREATE_ARTICLES)
     conn.execute(CREATE_REVIEW_LOG)
+    conn.execute(CREATE_FEED_LOG)
     # migration: older databases were created before desk_or_team existed
     columns = [row[1] for row in conn.execute("PRAGMA table_info(moves)")]
     if "desk_or_team" not in columns:
@@ -397,3 +411,39 @@ def audit_stats(conn) -> dict:
             stats[stage]["checked"] += 1
             stats[stage]["restored"] += decision == "restored"
     return stats
+
+
+# ---------- headlines the rule filter rejected (to measure its recall) ----------
+def log_rejected_headline(conn, link, feed, title, published, reason) -> None:
+    """Keep only the headline and link (no article text). Logged once per link."""
+    with conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO feed_log (link, feed, title, published, reason, seen_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (link, feed, title, published, reason, datetime.now(timezone.utc).isoformat(timespec="seconds")),
+        )
+
+
+def sample_rejected_headlines(conn, n=10) -> list[dict]:
+    """A random sample of unchecked rejected headlines, so the check is unbiased."""
+    cur = conn.execute("SELECT * FROM feed_log WHERE audit IS NULL ORDER BY random() LIMIT ?", (n,))
+    cols = [c[0] for c in cur.description]
+    return [dict(zip(cols, r)) for r in cur.fetchall()]
+
+
+def audit_rejected_headline(conn, log_id: int, verdict: str) -> dict:
+    """verdict: 'correct' (not a finance people move) or 'missed' (the rules were wrong)."""
+    with conn:
+        conn.execute("UPDATE feed_log SET audit = ? WHERE id = ?", (verdict, log_id))
+    cur = conn.execute("SELECT * FROM feed_log WHERE id = ?", (log_id,))
+    return dict(zip([c[0] for c in cur.description], cur.fetchone()))
+
+
+def rule_filter_stats(conn) -> dict:
+    """Estimate how many real moves the rule filter drops, from a random sample people checked."""
+    total = conn.execute("SELECT COUNT(*) FROM feed_log").fetchone()[0]
+    checked, missed = conn.execute(
+        "SELECT COUNT(*), COALESCE(SUM(audit = 'missed'), 0) FROM feed_log WHERE audit IS NOT NULL").fetchone()
+    miss_rate = missed / checked if checked else None
+    return {"rejected_total": total, "checked": checked, "missed": missed,
+            "miss_rate": round(miss_rate, 3) if miss_rate is not None else None,
+            "estimated_missed": round(miss_rate * total) if miss_rate is not None else None}

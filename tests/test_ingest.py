@@ -481,3 +481,59 @@ def test_stale_rows_still_hit_the_right_move(tmp_path):
     assert [r["full_name"] for r in database.pending_moves(conn)] == ["C Three"]
     logged = [json.loads(a)["full_name"] for (a,) in conn.execute("SELECT ai_json FROM review_log")]
     assert logged == ["A One", "B Two"]
+
+
+# ----- rule fixes from the second (unseen) batch -----
+@pytest.mark.parametrize("title,expected", [
+    ("Parvus calls for Accor CEO's departure after €1.6bn Ennismore deal", False),
+    ("Performance coaches harder to hire than PMs, says Point72", False),
+    ("Demo Bank and Sample Capital form joint venture for private credit", False),
+    ("Activist urges Demo Bank chief to step down", False),
+    # real moves from the same batch must still pass
+    ("Aspire Commodities hires two energy traders amid US power market volatility", True),
+    ("Hudson River Trading hires former D.E. Shaw researcher from OpenAI", True),
+    ("Balyasny adds Schonfeld macro head in Dubai", True),
+    ("Citadel hires Hartree options chief as commodities trading partner", True),
+    ("Former Rokos CTO joins Symmetry Investments", True),
+    ("Sample Capital CIO to join Demo Bank", True),
+])
+def test_rule_fixes_on_unseen_batch(title, expected):
+    assert ingest.is_people_move(title, require_finance=False) is expected
+
+
+def test_earlier_real_moves_still_pass():
+    assert all(ingest.is_people_move(t, require_finance=False) for t in REAL_MOVES)
+
+
+# ----- measuring the rule filter's recall -----
+def test_rejected_headlines_are_logged_once(tmp_path):
+    conn = database.connect(str(tmp_path / "h.db"))
+    feeds = [{"name": "FIXTURE feed", "url": "feed"}]
+    ingest.run_ingest(conn, feeds, fetcher=fake_fetcher, robots=lambda u: True, delay=0)
+    ingest.run_ingest(conn, feeds, fetcher=fake_fetcher, robots=lambda u: True, delay=0)   # second poll
+    logged = {r["title"]: r["reason"] for r in database.sample_rejected_headlines(conn, 50)}
+    assert set(logged) == {"FIXTURE Demo Foods Launches New Snack Line",
+                           "FIXTURE Test Pharma Names New Chief Medical Officer"}
+    assert database.rule_filter_stats(conn)["rejected_total"] == 2
+
+
+def test_rule_filter_miss_rate_estimate(tmp_path):
+    conn = database.connect(str(tmp_path / "m.db"))
+    for i in range(10):
+        database.log_rejected_headline(conn, f"https://example.com/{i}", "F", f"FIXTURE {i}", None, "x")
+    sample = database.sample_rejected_headlines(conn, 4)
+    database.audit_rejected_headline(conn, sample[0]["id"], "missed")
+    for row in sample[1:]:
+        database.audit_rejected_headline(conn, row["id"], "correct")
+    stats = database.rule_filter_stats(conn)
+    assert stats == {"rejected_total": 10, "checked": 4, "missed": 1, "miss_rate": 0.25, "estimated_missed": 2}
+    assert len(database.sample_rejected_headlines(conn, 50)) == 6          # checked ones aren't re-sampled
+
+
+def test_missed_headline_goes_to_inbox(tmp_path):
+    conn = database.connect(str(tmp_path / "r.db"))
+    database.log_rejected_headline(conn, "https://example.com/z", "F", "FIXTURE Demo Bank taps new CRO", None, "x")
+    row = database.sample_rejected_headlines(conn, 1)[0]
+    assert ingest.restore_headline(conn, row, fetcher=lambda u: FIXTURE_PAGE, robots=lambda u: True)
+    art = database.list_articles(conn)[0]
+    assert art["status"] == "new" and "Jane Example has joined" in art["text"]
