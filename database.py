@@ -442,11 +442,13 @@ def restore_article(conn, article_id: int) -> str:
     status, raw = art
     payload = json.loads(raw or "{}")
     moves = payload.get("moves", [])
-    if status == "not_finance" and moves:
-        # the AI did extract moves; send them to the Review Queue, flagged
+    if moves:
+        # the AI already extracted moves (any stage removed it afterwards): send them to the queue, flagged
+        reason = {"not_finance": "AI said not financial services",
+                  "filtered_out": "rule filter skipped it"}.get(status, "it was filtered out")
         for m in moves:
             m["needs_review"] = True
-            m["review_reason"] = "Restored by reviewer (AI said not financial services)"
+            m["review_reason"] = f"Restored by reviewer ({reason})"
         new_status, place = "extracted", "Review Queue"
     else:
         # nothing usable was extracted; open it in the single-article analyzer for a manual pass

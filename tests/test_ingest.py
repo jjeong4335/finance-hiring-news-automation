@@ -774,3 +774,20 @@ def test_fetch_article_refuses_blocked_and_paywalled():
     assert "paste the text" in ingest.fetch_article("https://example.com/a", fetcher=lambda u: teaser,
                                                     robots=lambda u: True)["error"]
     assert "full link" in ingest.fetch_article("example.com/a")["error"]
+
+
+# ----- first real rule-filter miss found in spot-check (Hilco, Dec 2026) -----
+def test_financial_services_counts_as_a_finance_signal():
+    title = "Hilco Global Expands its Retail Real Estate Leasing Advisory Practice with the Appointment of Justin Lushing as Managing Director."
+    summary = "Hilco Global, a diversified financial services company delivering professional services and capital solutions"
+    assert ingest.is_people_move(title, summary)
+    assert not ingest.is_people_move("Demo Corp Reports Third Quarter Financial Results")   # still excluded
+
+
+def test_restore_rule_filtered_article_with_ai_moves_goes_to_queue(tmp_path):
+    conn = database.connect(str(tmp_path / "rf.db"))
+    database.add_article(conn, "https://example.com/h", "FIXTURE", "F", None, "t")
+    database.set_article_result(conn, 1, "filtered_out", json.dumps({"moves": [_move("Justin Example")]}))
+    assert database.restore_article(conn, 1) == "Review Queue"
+    row = database.pending_moves(conn)[0]
+    assert row["needs_review"] and "rule filter skipped it" in row["review_reason"]

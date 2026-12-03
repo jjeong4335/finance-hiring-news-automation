@@ -51,7 +51,7 @@ MOVE_PATTERN = re.compile(
 )
 # ...about a financial-services firm (banking, asset/wealth management, hedge funds, PE)...
 FINANCE_PATTERN = re.compile(
-    r"\b(banks?|banking|bancorp|bankshares|asset management|asset managers?|investment management|"
+    r"\b(banks?|banking|bancorp|bankshares|financial services|asset management|asset managers?|investment management|"
     r"investment bank\w*|investment firm|hedge funds?|private equity|private credit|venture capital|"
     r"wealth management|wealth managers?|securities|brokerage|broker-dealer|capital markets|"
     r"fund managers?|family office|portfolio managers?|chief investment officer|alternative investments?)\b",
