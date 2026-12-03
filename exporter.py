@@ -37,7 +37,7 @@ def firm_flows(moves: pd.DataFrame) -> pd.DataFrame:
     A hire from A to B appears twice: 'joined' at B and 'left' at A."""
     if moves.empty:
         return pd.DataFrame(columns=["firm", "desk_or_team", "direction", "full_name", "title",
-                                     "other_firm", "publication_date", "source_url"])
+                                     "other_firm", "effective_date", "publication_date", "source_url"])
     inside = moves[moves["new_firm"].notna()].copy()
     inside["firm"] = inside["new_firm"]
     inside["direction"] = inside["movement_type"].map(DIRECTION_LABELS).fillna("other")
@@ -56,7 +56,7 @@ def firm_flows(moves: pd.DataFrame) -> pd.DataFrame:
     flows = pd.concat([inside, outside], ignore_index=True)
     flows["desk_or_team"] = flows["desk_or_team"].fillna(NO_DESK)
     return flows[["firm", "desk_or_team", "direction", "full_name", "title", "other_firm",
-                  "publication_date", "source_url"]].sort_values(["firm", "desk_or_team", "direction"])
+                  "effective_date", "publication_date", "source_url"]].sort_values(["firm", "desk_or_team", "direction"])
 
 
 def _count_table(flows: pd.DataFrame, index: list[str]) -> pd.DataFrame:

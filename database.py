@@ -21,6 +21,7 @@ MOVE_FIELDS = [
     "new_title",
     "desk_or_team",
     "movement_type",
+    "effective_date",
     "location",
     "evidence",
 ]
@@ -35,6 +36,7 @@ CREATE TABLE IF NOT EXISTS moves (
     new_title        TEXT,
     desk_or_team     TEXT,
     movement_type    TEXT NOT NULL,
+    effective_date   TEXT,             -- when the move happened / takes effect, as stated in the source
     location         TEXT,
     evidence         TEXT,
     source_name      TEXT,
@@ -90,7 +92,7 @@ CREATE TABLE IF NOT EXISTS feed_log (
 
 # fields a reviewer can correct; evidence is read-only in the queue
 REVIEWED_FIELDS = ["full_name", "previous_firm", "previous_title", "new_firm", "new_title",
-                   "desk_or_team", "movement_type", "location"]
+                   "desk_or_team", "movement_type", "effective_date", "location"]
 
 
 def connect(path: str = DB_PATH) -> sqlite3.Connection:
@@ -103,6 +105,8 @@ def connect(path: str = DB_PATH) -> sqlite3.Connection:
     columns = [row[1] for row in conn.execute("PRAGMA table_info(moves)")]
     if "desk_or_team" not in columns:
         conn.execute("ALTER TABLE moves ADD COLUMN desk_or_team TEXT")
+    if "effective_date" not in columns:
+        conn.execute("ALTER TABLE moves ADD COLUMN effective_date TEXT")
     article_columns = [row[1] for row in conn.execute("PRAGMA table_info(articles)")]
     if "audit" not in article_columns:
         conn.execute("ALTER TABLE articles ADD COLUMN audit TEXT")
@@ -218,11 +222,10 @@ def save_moves(conn, moves: list[dict], source_name=None, source_url=None, publi
                 skipped += 1
                 continue
             conn.execute(
-                """
-                INSERT INTO moves (full_name, previous_firm, previous_title, new_firm, new_title,
-                                   desk_or_team, movement_type, location, evidence, source_name,
-                                   source_url, publication_date, approved_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                f"""
+                INSERT INTO moves ({", ".join(MOVE_FIELDS)}, source_name, source_url,
+                                   publication_date, approved_at)
+                VALUES ({", ".join("?" for _ in range(len(MOVE_FIELDS) + 4))})
                 """,
                 (*[row[f] for f in MOVE_FIELDS], source_name, source_url, publication_date, approved_at),
             )

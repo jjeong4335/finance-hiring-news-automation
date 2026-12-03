@@ -572,3 +572,37 @@ def test_permanent_failure_stops_after_max_attempts(tmp_path):
         ingest.run_analyze(conn, extractor=always_fails, delay=0)
     art = database.list_articles(conn)[0]
     assert art["attempts"] == database.MAX_ATTEMPTS and database.articles_to_analyze(conn) == []
+
+
+# ----- background moves (the HRT case: "follows several hires during 2025, including ...") -----
+def test_background_moves_are_flagged_and_dated(tmp_path):
+    conn = database.connect(str(tmp_path / "bg.db"))
+    database.add_article(conn, "https://example.com/bg", "FIXTURE Sample Capital hires Dan Demo", "F", "2026-11-24", "t")
+
+    def fake_extract(text):
+        return SimpleNamespace(moves=[
+            PersonMove(full_name="Dan Demo", movement_type="new_hire", evidence="t", is_financial_services=True,
+                       is_background=False, desk_or_team="hardware engineering"),
+            PersonMove(full_name="Eve Fixture", movement_type="new_hire", evidence="t", is_financial_services=True,
+                       is_background=True, effective_date="2025"),
+        ], model="fake", seconds=0.1, input_tokens=1, output_tokens=1)
+
+    ingest.run_analyze(conn, extractor=fake_extract, delay=0)
+    rows = {r["full_name"]: r for r in database.pending_moves(conn)}
+    assert rows["Dan Demo"]["needs_review"] is False                       # pre-checked in the queue
+    assert rows["Eve Fixture"]["needs_review"] is True                     # unticked, a person decides
+    assert rows["Eve Fixture"]["review_reason"] == "Earlier move mentioned as context (2025)"
+
+    database.approve_queue_rows(conn, [rows["Eve Fixture"]])               # reviewer keeps it for mapping
+    saved = database.load_moves(conn).iloc[0]
+    assert saved["effective_date"] == "2025" and saved["publication_date"] == "2026-11-24"
+
+
+def test_new_fields_reach_both_providers():
+    import extractor
+    from google.genai import _transformers as t, Client
+    from schemas import ExtractionResult
+    gem = t.t_schema(Client(api_key="x")._api_client, ExtractionResult).properties["moves"].items.properties
+    cla = extractor._inline_refs(ExtractionResult.model_json_schema())["properties"]["moves"]["items"]["properties"]
+    for field in ("effective_date", "is_background"):
+        assert field in gem and field in cla

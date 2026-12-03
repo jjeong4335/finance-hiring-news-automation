@@ -290,6 +290,13 @@ def run_analyze(conn, limit=20, extractor=None, delay=4) -> dict:
             else:
                 status = "extracted"
                 for move in payload["moves"]:
+                    if move.get("is_background"):
+                        # an earlier move mentioned as context: useful for mapping, but not this
+                        # article's news, so a person decides whether to keep it
+                        move["needs_review"] = True
+                        when = f" ({move['effective_date']})" if move.get("effective_date") else ""
+                        note = f"Earlier move mentioned as context{when}"
+                        move["review_reason"] = f"{move['review_reason']}; {note}" if move.get("review_reason") else note
                     if move.get("is_financial_services") is False:
                         move["needs_review"] = True
                         note = "Firm may not be financial services"

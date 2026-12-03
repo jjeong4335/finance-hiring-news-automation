@@ -209,6 +209,7 @@ After changing the rules or the prompt, `python ingest.py --reanalyze` re-filter
 - **No invented data**: missing fields are null. Article text is treated as data, not instructions.
 - **Evidence check in code**, not only in the prompt.
 - **Human approval** before anything enters the database, but in bulk: people only need to look closely at flagged rows.
+- **News vs background**: articles often mention earlier moves for context ("follows several hires from X during 2025, including A and B"). These are extracted with `is_background` and the `effective_date` the article gives, left unticked and flagged in the Review Queue, and if kept they're stored with their own date rather than the article's publication date. They're useful for mapping a firm's hiring pattern but aren't counted as this week's news by mistake.
 - **Duplicates**: same person + same (normalized) new firm + same source = skip. Same name from different sources is kept, because two people can share a name.
 
 ## Known limitations

@@ -53,6 +53,12 @@ Rules:
   fund, private equity or credit firm, broker, exchange or insurer; false for any
   other industry (a software company owned by a private equity firm is false);
   null if unclear.
+- effective_date: when the move happened or takes effect, exactly as the article states it
+  ("2025", "in March", "effective January 1"); null if not stated. Never use the article's
+  publication date as a guess.
+- is_background: true for moves the article mentions only as context (e.g. "follows several
+  hires from X during 2025, including A and B"). Extract them, but mark them, and do not give
+  them the desk, team or title of the person the article is about unless the text says so.
 - evidence must be a short phrase copied word for word from the article.
 - Set needs_review to true and explain in review_reason when the move is
   rumored, planned but unconfirmed, interim, ambiguous, or contradictory.
@@ -79,6 +85,12 @@ Officer", new_firm "Demo Bank", new_title "Chief Executive", movement_type "prom
 
 Article: "Investors are pressing Demo Bank's CEO, Carl Case, to resign after the loss."
 Moves: none. A demand that someone leave is not a move.
+
+Article: "Sample Capital has hired Dan Demo from Test Labs for its hardware engineering team.
+His appointment follows several hires from Test Labs during 2025, including Eve Fixture."
+Moves: two records. Dan Demo: new_hire, desk_or_team "hardware engineering", is_background
+false. Eve Fixture: previous_firm "Test Labs", new_firm "Sample Capital", new_hire,
+effective_date "2025", is_background true, desk_or_team null (the text doesn't give her team).
 """
 
 BIO_PROMPT = """Write a 2-3 sentence professional bio in English using ONLY the

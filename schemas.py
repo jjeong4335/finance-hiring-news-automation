@@ -31,6 +31,10 @@ class PersonMove(BaseModel):
                           "(bank, asset/wealth manager, hedge fund, private equity, broker, insurer); "
                           "False for other industries; null if unclear")
     movement_type: MovementType
+    effective_date: Optional[str] = Field(
+        None, description="When the move happened or takes effect, as written (e.g. '2025', 'March 1, 2027'), or null")
+    is_background: Optional[bool] = Field(
+        None, description="True if this is an earlier move mentioned only as context, not the news the article reports")
     location: Optional[str] = Field(None, description="City or region if stated, or null")
     evidence: str = Field(description="Short exact quote from the article that supports this move")
     needs_review: bool = Field(False, description="True if rumored, ambiguous or uncertain")
