@@ -35,6 +35,9 @@ What is NOT a move (return no record for these people):
 - People only described in their current role (e.g. "said John Smith, CIO of X").
 - Fund performance, fund launches, market stories, deals, stake changes or allocations,
   unless the article also says someone changed jobs.
+- General statements about hiring or the job market ("X is hard to hire").
+- A person's earlier career history. Create ONE record per person for the change the
+  article announces; put their most recent previous employer in previous_firm.
 If no one changes jobs, return an empty list.
 
 Rules:

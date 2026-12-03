@@ -10,15 +10,15 @@
     "name": "Hunt Scanlon Media",
     "url": "https://huntscanlon.com/feed/",
     "finance_only": false,
-    "note": "Executive search industry news; finance check keeps only financial-services moves",
+    "note": "Executive search industry news; article pages return 403, so the feed summary is used",
     "enabled": true
   },
   {
     "name": "CIO (ai-cio.com)",
     "url": "https://www.ai-cio.com/feed/",
     "finance_only": true,
-    "note": "Institutional investors / pension CIOs; occasional appointments",
-    "enabled": true
+    "note": "Disabled: feed returns 403 to automated requests; not worked around",
+    "enabled": false
   },
   {
     "name": "PR Newswire - Personnel Announcements",

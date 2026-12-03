@@ -367,3 +367,18 @@ def test_reanalyze_refilters_then_reextracts(tmp_path, monkeypatch):
     stats = ingest.reanalyze(conn, extractor=fake_extract, delay=0)
     assert stats["requeued"] == 1 and stats["filtered_out"] == 1 and stats["extracted"] == 1
     assert [r["full_name"] for r in database.pending_moves(conn)] == ["New Person"]
+
+
+def test_blocked_article_page_falls_back_to_feed_summary(tmp_path):
+    conn = database.connect(str(tmp_path / "b.db"))
+
+    def blocked_pages(url):
+        if url == "feed":
+            return FIXTURE_RSS
+        raise ConnectionError("403 Forbidden")
+
+    stats = ingest.run_ingest(conn, [{"name": "F", "url": "feed"}], fetcher=blocked_pages,
+                              robots=lambda u: True, delay=0)
+    assert stats["saved"] == 1
+    text = database.list_articles(conn)[0]["text"]
+    assert text.startswith("FIXTURE Sample Capital Appoints") and "asset management firm" in text

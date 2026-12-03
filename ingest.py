@@ -241,9 +241,10 @@ def run_ingest(conn, feeds, limit=20, fetcher=fetch, robots=allowed_by_robots, d
                 text = extract_text(fetcher(item["link"]))
                 time.sleep(delay)
             except Exception as e:
-                print(f"Article failed: {item['link']}: {e}")
-                stats["errors"] += 1
-                continue
+                # e.g. 403: the site blocks article pages for bots. We don't work around it;
+                # we fall back to the headline and summary the site publishes in its own feed.
+                print(f"Article page unavailable ({e.__class__.__name__}); using feed summary: {item['title'][:70]}")
+                text = ""
             if len(text) < 200:  # probably paywalled or empty page
                 text = f"{item['title']}\n\n{item['summary']}"
             if database.add_article(conn, item["link"], item["title"], feed["name"], item["published"], text):
