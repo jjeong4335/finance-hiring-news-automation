@@ -59,6 +59,10 @@ Rules:
 - is_background: true for moves the article mentions only as context (e.g. "follows several
   hires from X during 2025, including A and B"). Extract them, but mark them, and do not give
   them the desk, team or title of the person the article is about unless the text says so.
+- Titles must be stated, not inferred. previous_title is the title the person held AT
+  previous_firm; if the article gives a title from an even earlier employer, do not use it.
+  If the article says "a similar role" or doesn't name the new title, new_title is null.
+- full_name without honorifics (no "Dr", "Mr", "Ms").
 - evidence must be a short phrase copied word for word from the article.
 - Set needs_review to true and explain in review_reason when the move is
   rumored, planned but unconfirmed, interim, ambiguous, or contradictory.

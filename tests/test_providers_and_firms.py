@@ -122,3 +122,31 @@ def test_old_database_gets_desk_column(tmp_path):
     conn = database.connect(path)
     assert database.save_moves(conn, [MOVE]) == (1, 0)
     assert database.load_moves(conn)["desk_or_team"].tolist() == ["Credit Trading"]
+
+
+# ----- fixes from the first real review batch -----
+@pytest.mark.parametrize("raw,expected", [
+    ("Fasanara", "Fasanara Capital"),
+    ("Fasanara Capital", "Fasanara Capital"),
+    ("Rokos Capital Management", "Rokos Capital Management"),
+    ("Millennium Management", "Millennium"),
+    ("Balyasny Asset Management", "Balyasny"),
+    ("Citigroup", "Citi"),
+])
+def test_aliases_from_real_batch(raw, expected):
+    assert normalize_firm(raw) == expected
+
+
+def test_honorifics_removed_from_names():
+    from firm_names import normalize_person
+    assert normalize_person("Dr Darran Specter") == "Darran Specter"
+    assert normalize_person("Dr. Jane Example") == "Jane Example"
+    assert normalize_person("Drew Sample") == "Drew Sample"         # a name, not a title
+    assert normalize_person("  Ms  Ann  Fixture ") == "Ann Fixture"
+
+
+def test_same_person_with_and_without_title_is_one_record(tmp_path):
+    conn = database.connect(str(tmp_path / "p.db"))
+    database.save_moves(conn, [MOVE | {"full_name": "Dr Jane Example"}], source_url="u")
+    assert database.save_moves(conn, [MOVE], source_url="u") == (0, 1)
+    assert database.load_moves(conn)["full_name"].tolist() == ["Jane Example"]

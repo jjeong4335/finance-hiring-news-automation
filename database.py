@@ -9,7 +9,7 @@ from typing import Optional
 
 import pandas as pd
 
-from firm_names import normalize_firm
+from firm_names import normalize_firm, normalize_person
 
 DB_PATH = "data/talent.db"
 
@@ -213,6 +213,7 @@ def save_moves(conn, moves: list[dict], source_name=None, source_url=None, publi
     with conn:  # commits on success, rolls back everything on error
         for move in moves:
             row = {f: _clean(move.get(f)) for f in MOVE_FIELDS}
+            row["full_name"] = normalize_person(row["full_name"])
             row["previous_firm"] = normalize_firm(row["previous_firm"])
             row["new_firm"] = normalize_firm(row["new_firm"])
             if not row["full_name"] or not row["movement_type"]:

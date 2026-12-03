@@ -43,3 +43,18 @@ def normalize_firm(name: Optional[str]) -> Optional[str]:
         previous = cleaned
         cleaned = LEGAL_SUFFIXES.sub("", cleaned).strip().strip(",")
     return _aliases().get(cleaned.lower(), cleaned)
+
+
+HONORIFICS = re.compile(r"^(dr|mr|mrs|ms|miss|prof|professor|sir|dame)\.?\s+", re.IGNORECASE)
+
+
+def normalize_person(name: Optional[str]) -> Optional[str]:
+    """'Dr Darran Specter' -> 'Darran Specter', so the same person isn't stored twice."""
+    if name is None:
+        return None
+    cleaned = re.sub(r"\s+", " ", str(name)).strip()
+    previous = None
+    while previous != cleaned:
+        previous = cleaned
+        cleaned = HONORIFICS.sub("", cleaned)
+    return cleaned or None
