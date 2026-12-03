@@ -1,5 +1,6 @@
 """SQLite storage: one table, plain SQL, parameterized queries only."""
 
+import json
 import sqlite3
 from datetime import datetime, timezone
 from typing import Optional
@@ -51,7 +52,7 @@ CREATE TABLE IF NOT EXISTS articles (
     publication_date TEXT,
     text             TEXT NOT NULL,
     fetched_at       TEXT NOT NULL,
-    status           TEXT NOT NULL DEFAULT 'new',  -- new | extracted | approved | skipped | error
+    status           TEXT NOT NULL DEFAULT 'new',  -- new | extracted | reviewed | no_moves | skipped | error
     extraction_json  TEXT,                          -- AI result waiting for human review
     error            TEXT
 )
@@ -174,3 +175,62 @@ def moves_for_person(conn, full_name: str) -> list[dict]:
     cur = conn.execute("SELECT * FROM moves WHERE full_name = ?", (full_name,))
     cols = [c[0] for c in cur.description]
     return [dict(zip(cols, r)) for r in cur.fetchall()]
+
+
+# ---------- bulk review queue ----------
+QUEUE_SOURCE_FIELDS = ["article_id", "move_idx", "article_title", "source_name", "source_url", "publication_date"]
+
+
+def pending_moves(conn) -> list[dict]:
+    """Every AI-extracted move still waiting for review, across all articles, one row per move."""
+    rows = []
+    for art in list_articles(conn, statuses=("extracted",)):
+        moves = json.loads(art["extraction_json"] or "{}").get("moves", [])
+        for idx, move in enumerate(moves):
+            rows.append(
+                {"article_id": art["id"], "move_idx": idx, "article_title": art["title"],
+                 "source_name": art["source_name"], "source_url": art["url"],
+                 "publication_date": art["publication_date"]}
+                | {f: move.get(f) for f in MOVE_FIELDS}
+                | {"needs_review": bool(move.get("needs_review")), "review_reason": move.get("review_reason")}
+            )
+    return rows
+
+
+def _remove_from_queue(conn, article_id: int, indexes: set[int]):
+    """Drop handled moves from an article's pending list; mark the article reviewed when none are left."""
+    art = conn.execute("SELECT extraction_json FROM articles WHERE id = ?", (article_id,)).fetchone()
+    payload = json.loads(art[0] or "{}")
+    remaining = [m for i, m in enumerate(payload.get("moves", [])) if i not in indexes]
+    payload["moves"] = remaining
+    status = "extracted" if remaining else "reviewed"
+    with conn:
+        conn.execute("UPDATE articles SET extraction_json = ?, status = ? WHERE id = ?",
+                     (json.dumps(payload), status, article_id))
+
+
+def _group_by_article(rows: list[dict]) -> dict[int, list[dict]]:
+    groups: dict[int, list[dict]] = {}
+    for row in rows:
+        groups.setdefault(int(row["article_id"]), []).append(row)
+    return groups
+
+
+def approve_queue_rows(conn, rows: list[dict]) -> tuple[int, int]:
+    """Save the given (possibly edited) queue rows, then remove them from the queue.
+    Returns (inserted, skipped)."""
+    inserted = skipped = 0
+    for article_id, group in _group_by_article(rows).items():
+        first = group[0]
+        ins, skp = save_moves(conn, group, first.get("source_name"), first.get("source_url"),
+                              first.get("publication_date"))
+        inserted, skipped = inserted + ins, skipped + skp
+        _remove_from_queue(conn, article_id, {int(r["move_idx"]) for r in group})
+    return inserted, skipped
+
+
+def discard_queue_rows(conn, rows: list[dict]) -> int:
+    """Reject rows without saving them."""
+    for article_id, group in _group_by_article(rows).items():
+        _remove_from_queue(conn, article_id, {int(r["move_idx"]) for r in group})
+    return len(rows)

@@ -123,3 +123,79 @@ def test_run_analyze_stores_result_for_review(tmp_path):
     assert stats["extracted"] == 1
     art = database.list_articles(conn, statuses=("extracted",))[0]
     assert json.loads(art["extraction_json"])["moves"][0]["full_name"] == "Jane Example"
+
+
+# ----- bulk review queue -----
+def _move(name, flagged=False):
+    return {"full_name": name, "previous_firm": None, "previous_title": None, "new_firm": "Sample Capital, LLC",
+            "new_title": "PM", "desk_or_team": None, "movement_type": "new_hire", "location": None,
+            "evidence": "x", "needs_review": flagged, "review_reason": "test" if flagged else None}
+
+
+def _queue_db(tmp_path):
+    conn = database.connect(str(tmp_path / "q.db"))
+    database.add_article(conn, "https://example.com/1", "FIXTURE one", "F", "2026-12-01", "t")
+    database.add_article(conn, "https://example.com/2", "FIXTURE two", "F", "2026-12-02", "t")
+    database.set_article_result(conn, 1, "extracted", json.dumps({"moves": [_move("A One"), _move("B Two", True)]}))
+    database.set_article_result(conn, 2, "extracted", json.dumps({"moves": [_move("C Three")]}))
+    return conn
+
+
+def test_pending_moves_lists_all_articles(tmp_path):
+    rows = database.pending_moves(_queue_db(tmp_path))
+    assert [r["full_name"] for r in rows] == ["C Three", "A One", "B Two"]  # newest article first
+    assert rows[0]["source_url"] == "https://example.com/2"
+    assert [r["needs_review"] for r in rows] == [False, False, True]
+
+
+def test_bulk_approve_keeps_flagged_rows_pending(tmp_path):
+    conn = _queue_db(tmp_path)
+    rows = database.pending_moves(conn)
+    unflagged = [r for r in rows if not r["needs_review"]]
+    assert database.approve_queue_rows(conn, unflagged) == (2, 0)
+    saved = database.load_moves(conn)
+    assert sorted(saved["full_name"]) == ["A One", "C Three"]
+    assert set(saved["new_firm"]) == {"Sample Capital"}          # normalized on save
+    remaining = database.pending_moves(conn)
+    assert [r["full_name"] for r in remaining] == ["B Two"]
+    assert remaining[0]["move_idx"] == 0                          # indexes rebuilt
+    statuses = dict(conn.execute("SELECT id, status FROM articles").fetchall())
+    assert statuses == {1: "extracted", 2: "reviewed"}
+
+
+def test_bulk_discard_and_edits(tmp_path):
+    conn = _queue_db(tmp_path)
+    rows = database.pending_moves(conn)
+    edited = [r | {"new_title": "Senior PM"} for r in rows if r["full_name"] == "A One"]
+    database.approve_queue_rows(conn, edited)
+    assert database.load_moves(conn)["new_title"].tolist() == ["Senior PM"]
+    rest = database.pending_moves(conn)
+    assert database.discard_queue_rows(conn, rest) == 2
+    assert database.pending_moves(conn) == []
+    assert len(database.load_moves(conn)) == 1
+
+
+def test_zero_move_articles_skip_the_queue(tmp_path):
+    conn = database.connect(str(tmp_path / "z.db"))
+    database.add_article(conn, "https://example.com/z", "FIXTURE", "F", None, "no people here")
+    fake = lambda text: SimpleNamespace(moves=[], model="fake", seconds=0.1, input_tokens=1, output_tokens=1)
+    stats = ingest.run_analyze(conn, extractor=fake, delay=0)
+    assert stats["no_moves"] == 1
+    assert database.pending_moves(conn) == []
+
+
+# ----- watch mode -----
+def test_watch_runs_cycles_and_survives_errors(tmp_path):
+    conn = database.connect(str(tmp_path / "w.db"))
+    calls, sleeps = [], []
+
+    def ingest_fn():
+        calls.append("ingest")
+        if len(calls) == 2:
+            raise ConnectionError("feed down")
+        return {"saved": 1}
+
+    cycles = ingest.watch(conn, [], interval_minutes=1, max_cycles=3, sleep=sleeps.append,
+                          ingest_fn=ingest_fn, analyze_fn=lambda: {"extracted": 1})
+    assert cycles == 3 and len(calls) == 3
+    assert sleeps == [300, 300]  # interval raised to the 5-minute minimum, no sleep after last cycle

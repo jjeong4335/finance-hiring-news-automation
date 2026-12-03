@@ -6,6 +6,8 @@ Usage:
     python ingest.py                    # fetch new people-move articles
     python ingest.py --analyze          # fetch, then run AI extraction on new articles
     python ingest.py --analyze-only     # only run extraction on articles already fetched
+    python ingest.py --watch            # near-real-time: fetch + analyze every 15 minutes
+    python ingest.py --watch --interval 10
 
 Rules: public feeds only, robots.txt respected, one request every few seconds,
 no paywalls or logins. Article text stays in the local database (not in git).
@@ -195,7 +197,7 @@ def run_analyze(conn, limit=20, extractor=None, delay=4) -> dict:
         from extractor import extract_moves as extractor
     from extractor import ExtractionError
 
-    stats = {"extracted": 0, "errors": 0}
+    stats = {"extracted": 0, "no_moves": 0, "errors": 0}
     for art in database.list_articles(conn, statuses=("new",))[:limit]:
         try:
             out = extractor(art["text"])
@@ -206,8 +208,10 @@ def run_analyze(conn, limit=20, extractor=None, delay=4) -> dict:
                 "input_tokens": out.input_tokens,
                 "output_tokens": out.output_tokens,
             }
-            database.set_article_result(conn, art["id"], "extracted", json.dumps(payload))
-            stats["extracted"] += 1
+            # articles with no people moves never reach the review queue
+            status = "extracted" if out.moves else "no_moves"
+            database.set_article_result(conn, art["id"], status, json.dumps(payload))
+            stats["extracted" if out.moves else "no_moves"] += 1
             print(f"Extracted {len(out.moves)} move(s): {art['title'][:80]}")
         except ExtractionError as e:
             database.set_article_result(conn, art["id"], "error", error=str(e))
@@ -217,12 +221,43 @@ def run_analyze(conn, limit=20, extractor=None, delay=4) -> dict:
     return stats
 
 
+MIN_INTERVAL_MINUTES = 5  # be polite to the feeds
+
+
+def watch(conn, feeds, interval_minutes=15, limit=20, max_cycles=None, sleep=time.sleep,
+          ingest_fn=None, analyze_fn=None) -> int:
+    """Poll the feeds on a schedule: fetch new articles, extract moves, then wait.
+    Runs until Ctrl+C (or max_cycles, used by tests). Returns cycles completed."""
+    ingest_fn = ingest_fn or (lambda: run_ingest(conn, feeds, limit=limit))
+    analyze_fn = analyze_fn or (lambda: run_analyze(conn, limit=limit))
+    interval_minutes = max(interval_minutes, MIN_INTERVAL_MINUTES)
+    cycles = 0
+    try:
+        while max_cycles is None or cycles < max_cycles:
+            started = time.strftime("%Y-%m-%d %H:%M:%S")
+            try:
+                fetched = ingest_fn()
+                analyzed = analyze_fn() if fetched.get("saved") else {"extracted": 0}
+                print(f"[{started}] new articles: {fetched.get('saved', 0)}, "
+                      f"with moves: {analyzed.get('extracted', 0)}")
+            except Exception as e:  # one bad cycle must not stop the watcher
+                print(f"[{started}] cycle failed: {e}")
+            cycles += 1
+            if max_cycles is None or cycles < max_cycles:
+                sleep(interval_minutes * 60)
+    except KeyboardInterrupt:
+        print("Stopped.")
+    return cycles
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true", help="test each feed and exit")
     parser.add_argument("--analyze", action="store_true", help="also run AI extraction on new articles")
     parser.add_argument("--analyze-only", action="store_true", help="skip fetching; only run extraction")
     parser.add_argument("--limit", type=int, default=20, help="max new articles per run")
+    parser.add_argument("--watch", action="store_true", help="keep running: fetch + analyze on a schedule")
+    parser.add_argument("--interval", type=int, default=15, help="minutes between checks in --watch mode")
     args = parser.parse_args()
 
     feeds = load_feeds()
@@ -232,6 +267,10 @@ def main():
 
     Path("data").mkdir(exist_ok=True)
     conn = database.connect()
+    if args.watch:
+        print(f"Watching {len(feeds)} feed(s) every {max(args.interval, MIN_INTERVAL_MINUTES)} min. Ctrl+C to stop.")
+        watch(conn, feeds, interval_minutes=args.interval, limit=args.limit)
+        return
     if not args.analyze_only:
         print(run_ingest(conn, feeds, limit=args.limit))
     if args.analyze or args.analyze_only:

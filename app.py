@@ -91,14 +91,16 @@ st.sidebar.caption(f"Provider: `{get_provider()}` · Model: `{get_model_name()}`
 
 if live:
     st.sidebar.subheader("Automated collection")
-    if st.sidebar.button("Fetch latest news"):
+    if st.sidebar.button("Fetch & analyze new articles", type="primary"):
         import ingest
         with st.spinner("Reading feeds and fetching new people-move articles..."):
-            st.session_state["ingest_stats"] = ingest.run_ingest(conn, ingest.load_feeds(), limit=10)
-    if st.sidebar.button("Run AI on new articles"):
+            st.session_state["ingest_stats"] = ingest.run_ingest(conn, ingest.load_feeds(), limit=20)
+        with st.spinner("Extracting people moves from new articles..."):
+            st.session_state["analyze_stats"] = ingest.run_analyze(conn, limit=20)
+    if st.sidebar.button("Retry AI on unprocessed articles"):
         import ingest
         with st.spinner("Extracting people moves from new articles..."):
-            st.session_state["analyze_stats"] = ingest.run_analyze(conn, limit=10)
+            st.session_state["analyze_stats"] = ingest.run_analyze(conn, limit=20)
     for key in ("ingest_stats", "analyze_stats"):
         if st.session_state.get(key):
             st.sidebar.json(st.session_state[key])
@@ -106,8 +108,54 @@ if live:
 st.title("Financial Talent Intelligence")
 st.caption("Prototype: turns financial news about people moves into reviewed, structured data.")
 
-# ---------- 1. Newsletter Analyzer ----------
-st.header("1. Newsletter Analyzer")
+# ---------- Bulk Review Queue ----------
+if live:
+    st.header("Review Queue")
+    if st.session_state.get("queue_msg"):
+        st.success(st.session_state.pop("queue_msg"))
+    queue = database.pending_moves(conn)
+    if not queue:
+        st.caption("Nothing waiting. Click 'Fetch & analyze new articles' in the sidebar.")
+    else:
+        qdf = pd.DataFrame(queue)
+        # unflagged rows (evidence found, nothing ambiguous) are pre-checked; flagged rows need a human look
+        qdf.insert(0, "approve", ~qdf["needs_review"])
+        flagged = int(qdf["needs_review"].sum())
+        st.caption(f"{len(qdf)} moves from {qdf['article_id'].nunique()} articles · "
+                   f"{len(qdf) - flagged} pre-checked · {flagged} flagged ⚠️ for review. "
+                   "Edit any cell, tick or untick rows, then save in one click.")
+        qedited = st.data_editor(
+            qdf.sort_values("needs_review", ascending=False),
+            hide_index=True,
+            width="stretch",
+            # new key whenever the queue changes, so old ticks/edits never land on different rows
+            key="queue_" + str(abs(hash(tuple((r["article_id"], r["move_idx"], r["full_name"]) for r in queue)))),
+            column_config={
+                "approve": st.column_config.CheckboxColumn("✔ approve"),
+                "needs_review": st.column_config.CheckboxColumn("⚠️"),
+                "article_id": None,
+                "move_idx": None,
+                "source_name": None,
+                "source_url": st.column_config.LinkColumn("source"),
+                "movement_type": st.column_config.SelectboxColumn(
+                    options=list(PersonMove.model_fields["movement_type"].annotation.__args__)),
+            },
+            disabled=["needs_review", "review_reason", "article_title", "source_url", "publication_date", "evidence"],
+        )
+        checked = qedited[qedited["approve"]].drop(columns=["approve"]).to_dict("records")
+        unchecked = qedited[~qedited["approve"]].drop(columns=["approve"]).to_dict("records")
+        q1, q2, _ = st.columns([1, 1, 2])
+        if q1.button(f"Save {len(checked)} checked", type="primary", disabled=not checked):
+            ins, skp = database.approve_queue_rows(conn, checked)
+            st.session_state["queue_msg"] = f"Saved {ins} record(s); skipped {skp} duplicate or incomplete."
+            st.rerun()
+        if q2.button(f"Discard {len(unchecked)} unchecked", disabled=not unchecked):
+            n = database.discard_queue_rows(conn, unchecked)
+            st.session_state["queue_msg"] = f"Discarded {n} row(s)."
+            st.rerun()
+
+# ---------- Single article ----------
+st.header("Single Article Analyzer")
 
 if live:
     choices = article_choices()
@@ -115,7 +163,7 @@ if live:
     choice = st.selectbox(f"Article ({len(choices)} available)", labels)
     selected = None if choice == labels[0] else choices[labels.index(choice) - 1]
     if not choices:
-        st.info("No articles yet. Click 'Fetch latest news' in the sidebar, or paste text below.")
+        st.info("No articles yet. Click 'Fetch & analyze new articles' in the sidebar, or paste text below.")
 
     text = st.text_area("Article text", value=selected["text"] if selected else "", height=180, key=f"text_{choice}")
     c1, c2, c3 = st.columns(3)
@@ -173,7 +221,7 @@ if meta:
         st.caption("Extracted automatically by the ingestion pipeline. Numbers are from that run.")
 
 # ---------- 2. Review & Approve ----------
-st.header("2. Review & Approve")
+st.header("Review & Approve (single article)")
 moves = st.session_state.get("moves")
 
 if moves is None:
@@ -219,7 +267,7 @@ else:
             publication_date=meta.get("publication_date"),
         )
         if meta.get("inbox_id"):
-            database.set_article_status(conn, meta["inbox_id"], "approved")
+            database.set_article_status(conn, meta["inbox_id"], "reviewed")
         st.success(f"Saved {inserted} record(s). Skipped {skipped} duplicate or incomplete record(s).")
 
     if meta.get("mode") in ("live", "batch") and b2.button("Save as demo cache"):
@@ -228,7 +276,7 @@ else:
         st.success("Saved this real run as the cached demo.")
 
 # ---------- 3. Market Intelligence ----------
-st.header("3. Market Intelligence")
+st.header("Market Intelligence")
 st.caption("Based on collected news only, not the whole market.")
 data = database.load_moves(conn)
 

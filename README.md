@@ -13,7 +13,7 @@ Executive-search research teams read newsletters and press releases every day an
 | 0. Collect | `ingest.py` reads public press-release RSS feeds, keeps headlines that look like **finance people moves**, fetches the article text (robots.txt respected, rate-limited) and stores it in a local inbox |
 | 1. Extract | The LLM returns every move in a fixed schema (name, firms, titles, desk/team, move type, location, evidence quote). Pydantic validates the output |
 | 2. Verify | Code checks that each evidence quote actually appears in the article. Rumored, interim, ambiguous or unsupported moves are flagged for review |
-| 3. Approve | Researcher edits fields in a table and approves. Nothing is saved without approval |
+| 3. Approve | **Review Queue**: all extracted moves from all articles in one table. Verified rows are pre-checked, flagged rows are not. Edit, tick, and save everything in one click. Nothing is saved without approval |
 | 4. Use | SQLite database with firm-name normalization, hiring by firm, a desk & team map per firm, candidate bio drafts, Excel export |
 | 5. Measure | `evaluate.py` scores extraction against hand-labeled ground truth |
 
@@ -77,15 +77,26 @@ python ingest.py --check           # is each feed in feeds.json reachable?
 
 ### 4. Collect and extract
 ```bash
-python ingest.py --limit 5             # fetch up to 5 new people-move articles
-python ingest.py --analyze-only        # run the LLM on them (results wait for approval)
+python ingest.py --analyze --limit 5   # fetch up to 5 new people-move articles and extract moves
+```
+Results wait in the Review Queue for approval.
+
+### 4b. Keep collecting automatically (near real time)
+```bash
+python ingest.py --watch               # fetch + analyze every 15 minutes, Ctrl+C to stop
+python ingest.py --watch --interval 10 # minimum is 5 minutes, to be polite to the feeds
+```
+Run it in a second terminal tab while the app is open, then refresh the browser to see new rows in the Review Queue.
+To run it even when no terminal is open, schedule one run every 15 minutes with cron (`crontab -e`):
+```
+*/15 * * * * cd ~/financial-talent-intelligence && .venv/bin/python ingest.py --analyze >> data/ingest.log 2>&1
 ```
 
 ### 5. Open the app
 ```bash
 streamlit run app.py
 ```
-It opens at http://localhost:8501. In the sidebar you can also click **Fetch latest news** and **Run AI on new articles**.
+It opens at http://localhost:8501. In the sidebar, **Fetch & analyze new articles** runs the whole collection + extraction step from the app.
 
 ### Next time
 ```bash
@@ -125,8 +136,8 @@ python evaluate.py
 ```
 
 ## Using the app
-1. **Newsletter Analyzer**: pick an inbox article (or paste text), then **Analyze with AI**, or **Load automatic AI result** if batch extraction already ran.
-2. **Review & Approve**: rows with a ⚠️ need checking. Expand *Source evidence* to compare with the article, edit any cell, then **Approve & Save**. **Skip** marks an article as not relevant.
+1. **Review Queue** (main workflow): every extracted move from every new article in one table, flagged ⚠️ rows on top with the reason. Rows whose evidence was verified are pre-checked. Fix any cell, open the source link if needed, then **Save N checked** stores them all at once. **Discard N unchecked** rejects the rest. Articles with no people moves never reach the queue.
+2. **Single Article Analyzer**: paste any text (or pick an article) and **Analyze with AI**. Useful for a live demo or a one-off newsletter. Review it below and **Approve & Save**.
 3. **Market Intelligence**: counts, hiring by firm, **Desk & team map** (pick a firm to see who joined, left or was promoted on each desk), saved records, **Export to Excel**, and a candidate bio draft built only from saved records.
 
 ### Cached demo mode
@@ -155,11 +166,12 @@ Reports name recall, extra (unsupported) moves, and per-field accuracy (previous
 - **Provider-agnostic**: every LLM call is inside `extractor.py`.
 - **No invented data**: missing fields are null. Article text is treated as data, not instructions.
 - **Evidence check in code**, not only in the prompt.
-- **Human approval** before anything enters the database.
+- **Human approval** before anything enters the database, but in bulk: people only need to look closely at flagged rows.
 - **Duplicates**: same person + same (normalized) new firm + same source = skip. Same name from different sources is kept, because two people can share a name.
 
 ## Known limitations
 - Small dataset. The dashboard reflects collected news only, not the whole market.
+- "Real time" means polling every few minutes. The wires don't push to us. Latency is the poll interval plus the time the wire takes to publish.
 - Keyword filtering can miss moves with unusual wording, or let in non-finance releases. Review catches these.
 - Exact-match scoring is strict ("MD" vs "Managing Director" counts as wrong).
 - Firm normalization covers legal suffixes and a hand-maintained alias list, not every variant.
