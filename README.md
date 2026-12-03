@@ -219,5 +219,24 @@ After changing the rules or the prompt, `python ingest.py --reanalyze` re-filter
 - Firm normalization covers legal suffixes and a hand-maintained alias list, not every variant.
 - Gemini's free tier has rate limits, and free-tier prompts may be used by Google to improve its products. A production setup should use a paid or enterprise tier.
 
+## Where machine learning fits (and why it isn't here yet)
+
+**Not yet, on purpose.**
+- **Too few labels.** Review decisions only started accumulating. A model trained on a few dozen examples has no guarantee of beating the rules.
+- **The LLM already does the semantic work.** "Is this a people move? Is the firm in financial services?" is handled by the LLM, and at current volume (a few articles per poll) its cost is negligible.
+- **The design already produces training data.** Every Save/Discard in the Review Queue (`review_log`), every spot-check verdict (`articles.audit`, `feed_log.audit`) and every field correction is a label. When there is enough of it, models can be added without changing how people work.
+
+**Where a model would add value, in priority order:**
+
+| # | Use | What it does | When it pays off |
+|---|---|---|---|
+| 1 | **Entity resolution** | Decide whether "John A. Smith (Citadel)" and "John Smith (Citadel, London)" are the same person, so one person's moves link into one career timeline | Soon. Today duplicates need an exact name + firm match |
+| 2 | **Queue prioritization** | Rank moves consultants care about most (e.g. senior PMs at hedge funds) at the top, learned from review behavior | Once a few hundred reviews exist |
+| 3 | **Middle filter** | A small embedding classifier (e.g. MiniLM embeddings + logistic regression) between the rules and the LLM. It outputs a probability; only clear negatives (very low probability) are dropped, so recall is protected and LLM calls fall | At thousands of articles a day, when LLM cost or latency matters |
+
+On (3): a fixed cosine-similarity check against a "people move" example is a boundary chosen by hand. A classifier learns the boundary from labeled examples, including hard negatives like "Performance coaches harder to hire than PMs". Its labels come only from articles that passed the rules, so it belongs **after** the rules, not in place of them.
+
+**Out of scope by design:** predicting who is likely to move, or scoring candidates. These are inferences about individuals with fairness and privacy implications, and hiring judgments stay with people.
+
 ## Next steps
-Export approved records in the firm's CRM import format (e.g. Invenias), larger alias table, newsletter email ingestion, SEC 8-K Item 5.02 ingestion, and team-level org charts over time.
+Export approved records in the firm's CRM import format (e.g. Invenias), larger alias table, newsletter email ingestion, SEC 8-K Item 5.02 ingestion, team-level org charts over time, and the ML steps above as labels accumulate.
