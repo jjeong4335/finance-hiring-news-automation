@@ -1,0 +1,77 @@
+# Financial Talent Intelligence
+
+A small prototype that turns financial news about people moves into reviewed, structured, exportable data.
+
+## Problem
+Research teams at executive search firms read newsletters and press releases every day and copy people moves (who moved, from where, to where, in what role) into spreadsheets by hand. That takes time, and copied data is hard to search or trust.
+
+## Solution
+1. **Analyze**: paste an article. An LLM extracts every personnel move into a fixed schema.
+2. **Review & Approve**: each record shows a quote from the article as evidence. If the quote isn't actually in the article, or the move is rumored or ambiguous, the record is flagged for review. A person edits and approves before anything is saved.
+3. **Market Intelligence**: approved records go into SQLite. You can see hiring activity by firm and export to Excel.
+
+The AI drafts. A person decides.
+
+## How it works
+```
+article text ──> extractor.py ──> schemas.py (Pydantic validation)
+                     │                    │
+                Gemini API          evidence check (quote must exist in article)
+                                          │
+app.py (review & edit) ──approve──> database.py (SQLite) ──> Excel export
+evaluate.py: compares extraction with hand-labeled ground truth
+```
+
+| File | Role |
+|---|---|
+| `schemas.py` | Shape of one person move (Pydantic) |
+| `extractor.py` | All LLM calls: prompt, structured JSON output, retries, evidence check, optional bio draft |
+| `database.py` | One SQLite table, parameterized SQL, duplicate check |
+| `app.py` | Streamlit UI, live mode and cached demo mode |
+| `evaluate.py` | Per-field accuracy against human-labeled ground truth |
+
+## Setup
+```bash
+python -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+cp .env.example .env              # then paste your key from aistudio.google.com
+streamlit run app.py
+```
+Run tests: `pytest -q`
+
+## Data
+- `data/articles.json`: real public press-release excerpts, collected by hand. Format:
+  ```json
+  [{"id": "a01", "source_name": "Firm press release", "source_url": "https://...",
+    "publication_date": "2026-11-20", "text": "..."}]
+  ```
+- `data/ground_truth.json`: moves labeled **by hand** for each article id (see the `_example` entry). The model never writes the ground truth.
+- Test fixtures use obviously fictional names and are marked `FIXTURE`.
+
+## Evaluation
+```bash
+python evaluate.py            # live run
+python evaluate.py --cached   # re-score saved predictions without API calls
+```
+Reports name recall, extra (unsupported) moves, and per-field accuracy for previous firm, new firm, new title and movement type. Every mismatch is listed in `data/eval_results.json`.
+
+**Results:** _to be filled in from an actual run (sample size, accuracy, failures)._
+
+## Demo mode
+"Cached demo" replays a real earlier run saved with the **Save as demo cache** button. The app labels it clearly and makes no API call. This is a fallback if the network or rate limits fail during a presentation.
+
+## Design choices
+- **Model is swappable**: every LLM call is inside `extractor.py`, and the model name comes from `LLM_MODEL`.
+- **No invented data**: missing fields are null. Article text is treated as data, not instructions.
+- **Evidence check in code**, not only in the prompt.
+- **Duplicates**: same name, same new firm, same source means skip. Same name from different sources is kept, because two people can share a name.
+
+## Limitations
+- Small, hand-collected dataset. The dashboard reflects collected news only, not the market.
+- Exact-match scoring is strict. "MD" vs "Managing Director" counts as wrong.
+- Free API tier has rate limits, and Google may use free-tier prompts to improve its products. A production version should use a paid or enterprise tier.
+- No company-name normalization yet ("Goldman Sachs" vs "Goldman Sachs Group").
+
+## Next steps
+Company alias table, batch ingestion from newsletters, desk/team mapping, export into the firm's search/CRM system.

@@ -1,0 +1,6 @@
+.env
+__pycache__/
+.pytest_cache/
+data/talent.db
+data/predictions.json
+.venv/

@@ -1,0 +1,11 @@
+{
+  "_example_article_id": [
+    {
+      "full_name": "Exact name as in article",
+      "previous_firm": "Firm or null",
+      "new_firm": "Firm or null",
+      "new_title": "Title or null",
+      "movement_type": "new_hire | departure | promotion | internal_move | retirement | other"
+    }
+  ]
+}

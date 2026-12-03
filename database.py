@@ -1,0 +1,108 @@
+"""SQLite storage: one table, plain SQL, parameterized queries only."""
+
+import sqlite3
+from datetime import datetime, timezone
+from typing import Optional
+
+import pandas as pd
+
+DB_PATH = "data/talent.db"
+
+MOVE_FIELDS = [
+    "full_name",
+    "previous_firm",
+    "previous_title",
+    "new_firm",
+    "new_title",
+    "movement_type",
+    "location",
+    "evidence",
+]
+
+CREATE_TABLE = """
+CREATE TABLE IF NOT EXISTS moves (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    full_name        TEXT NOT NULL,
+    previous_firm    TEXT,
+    previous_title   TEXT,
+    new_firm         TEXT,
+    new_title        TEXT,
+    movement_type    TEXT NOT NULL,
+    location         TEXT,
+    evidence         TEXT,
+    source_name      TEXT,
+    source_url       TEXT,
+    publication_date TEXT,
+    approved_at      TEXT NOT NULL
+)
+"""
+
+
+def connect(path: str = DB_PATH) -> sqlite3.Connection:
+    conn = sqlite3.connect(path, check_same_thread=False)
+    conn.execute(CREATE_TABLE)
+    return conn
+
+
+def _clean(value) -> Optional[str]:
+    """Turn empty strings / NaN from the editor into NULL."""
+    if value is None:
+        return None
+    if isinstance(value, float) and pd.isna(value):
+        return None
+    value = str(value).strip()
+    return value or None
+
+
+def is_duplicate(conn, full_name: str, new_firm: Optional[str], source_url: Optional[str]) -> bool:
+    """Same person + same new firm + same source = same record.
+    We do NOT merge people just because their names match."""
+    row = conn.execute(
+        """
+        SELECT 1 FROM moves
+        WHERE lower(full_name) = lower(?)
+          AND lower(coalesce(new_firm, '')) = lower(coalesce(?, ''))
+          AND coalesce(source_url, '') = coalesce(?, '')
+        LIMIT 1
+        """,
+        (full_name, new_firm, source_url),
+    ).fetchone()
+    return row is not None
+
+
+def save_moves(conn, moves: list[dict], source_name=None, source_url=None, publication_date=None):
+    """Insert approved moves in one transaction. Returns (inserted, skipped)."""
+    inserted, skipped = 0, 0
+    approved_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    source_name, source_url, publication_date = _clean(source_name), _clean(source_url), _clean(publication_date)
+
+    with conn:  # commits on success, rolls back everything on error
+        for move in moves:
+            row = {f: _clean(move.get(f)) for f in MOVE_FIELDS}
+            if not row["full_name"] or not row["movement_type"]:
+                skipped += 1
+                continue
+            if is_duplicate(conn, row["full_name"], row["new_firm"], source_url):
+                skipped += 1
+                continue
+            conn.execute(
+                """
+                INSERT INTO moves (full_name, previous_firm, previous_title, new_firm, new_title,
+                                   movement_type, location, evidence, source_name, source_url,
+                                   publication_date, approved_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (*[row[f] for f in MOVE_FIELDS], source_name, source_url, publication_date, approved_at),
+            )
+            inserted += 1
+    return inserted, skipped
+
+
+def load_moves(conn) -> pd.DataFrame:
+    return pd.read_sql_query("SELECT * FROM moves ORDER BY id DESC", conn)
+
+
+def moves_for_person(conn, full_name: str) -> list[dict]:
+    cur = conn.execute("SELECT * FROM moves WHERE full_name = ?", (full_name,))
+    cols = [c[0] for c in cur.description]
+    return [dict(zip(cols, r)) for r in cur.fetchall()]
