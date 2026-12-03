@@ -5,6 +5,8 @@ Usage:
     python evaluate.py --cached   # re-scores the last saved predictions (no API calls)
 
 Ground truth (data/ground_truth.json) must be labeled by a human.
+Keys are either a sample id from data/articles.json or the URL of an article
+collected by ingest.py.
 Keys starting with "_" are ignored (used for the format example).
 """
 
@@ -75,7 +77,12 @@ def score(truth: dict, predictions: dict) -> dict:
 def run_predictions(article_ids: list[str]) -> dict:
     from extractor import extract_moves  # imported here so --cached needs no API key
 
+    # ground-truth keys can be a sample id from articles.json or the URL of an ingested article
     articles = {a["id"]: a for a in json.loads(ARTICLES_PATH.read_text(encoding="utf-8"))}
+    import database
+    conn = database.connect()
+    for a in database.list_articles(conn, statuses=("new", "extracted", "approved", "skipped", "error")):
+        articles[a["url"]] = a
     predictions, timing = {}, {}
     for aid in article_ids:
         if not articles.get(aid, {}).get("text", "").strip():

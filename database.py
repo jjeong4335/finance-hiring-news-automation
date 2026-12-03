@@ -38,10 +38,68 @@ CREATE TABLE IF NOT EXISTS moves (
 """
 
 
+CREATE_ARTICLES = """
+CREATE TABLE IF NOT EXISTS articles (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    url              TEXT NOT NULL UNIQUE,
+    title            TEXT,
+    source_name      TEXT,
+    publication_date TEXT,
+    text             TEXT NOT NULL,
+    fetched_at       TEXT NOT NULL,
+    status           TEXT NOT NULL DEFAULT 'new',  -- new | extracted | approved | skipped | error
+    extraction_json  TEXT,                          -- AI result waiting for human review
+    error            TEXT
+)
+"""
+
+
 def connect(path: str = DB_PATH) -> sqlite3.Connection:
     conn = sqlite3.connect(path, check_same_thread=False)
     conn.execute(CREATE_TABLE)
+    conn.execute(CREATE_ARTICLES)
     return conn
+
+
+# ---------- ingested articles (the automated inbox) ----------
+def add_article(conn, url, title, source_name, publication_date, text) -> bool:
+    """Store a fetched article once. Returns False if the URL is already stored."""
+    fetched_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    with conn:
+        cur = conn.execute(
+            """
+            INSERT OR IGNORE INTO articles (url, title, source_name, publication_date, text, fetched_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (url, title, source_name, publication_date, text, fetched_at),
+        )
+    return cur.rowcount == 1
+
+
+def article_exists(conn, url: str) -> bool:
+    return conn.execute("SELECT 1 FROM articles WHERE url = ?", (url,)).fetchone() is not None
+
+
+def list_articles(conn, statuses=("new", "extracted", "error")) -> list[dict]:
+    marks = ",".join("?" for _ in statuses)
+    cur = conn.execute(
+        f"SELECT * FROM articles WHERE status IN ({marks}) ORDER BY id DESC", tuple(statuses)
+    )
+    cols = [c[0] for c in cur.description]
+    return [dict(zip(cols, r)) for r in cur.fetchall()]
+
+
+def set_article_result(conn, article_id: int, status: str, extraction_json=None, error=None):
+    with conn:
+        conn.execute(
+            "UPDATE articles SET status = ?, extraction_json = ?, error = ? WHERE id = ?",
+            (status, extraction_json, error, article_id),
+        )
+
+
+def set_article_status(conn, article_id: int, status: str):
+    with conn:
+        conn.execute("UPDATE articles SET status = ? WHERE id = ?", (status, article_id))
 
 
 def _clean(value) -> Optional[str]:

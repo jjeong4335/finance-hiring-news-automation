@@ -1,0 +1,20 @@
+[
+  {
+    "name": "PR Newswire - Personnel Announcements",
+    "url": "https://www.prnewswire.com/rss/general-business-latest-news/personnel-announcements-list.rss",
+    "note": "URL pattern not yet verified; run: python ingest.py --check",
+    "enabled": true
+  },
+  {
+    "name": "PR Newswire - Banking & Financial Services",
+    "url": "https://www.prnewswire.com/rss/financial-services-latest-news/banking-financial-services-list.rss",
+    "note": "URL pattern not yet verified; run: python ingest.py --check",
+    "enabled": true
+  },
+  {
+    "name": "GlobeNewswire - Management Changes",
+    "url": "https://www.globenewswire.com/RssFeed/subjectcode/13-Management%20Changes/feedTitle/GlobeNewswire%20-%20Management%20Changes",
+    "note": "URL pattern not yet verified; run: python ingest.py --check",
+    "enabled": true
+  }
+]

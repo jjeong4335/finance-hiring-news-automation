@@ -63,13 +63,44 @@ def get_conn():
 
 
 conn = get_conn()
-articles = load_articles()
+
+
+def article_choices() -> list[dict]:
+    """Automatically collected inbox articles first, then hand-added samples."""
+    choices = []
+    for a in database.list_articles(conn):
+        tag = "AI done" if a["status"] == "extracted" else a["status"]
+        choices.append({"label": f"[Inbox · {tag}] {a['title'] or a['url']}"[:120], "inbox_id": a["id"],
+                        "text": a["text"], "source_name": a["source_name"], "source_url": a["url"],
+                        "publication_date": a["publication_date"] or "", "extraction_json": a["extraction_json"],
+                        "error": a["error"]})
+    for a in load_articles():
+        choices.append({"label": f"[Sample] {a['id']}: {a.get('source_name', '')}", "inbox_id": None,
+                        "text": a["text"], "source_name": a.get("source_name", ""),
+                        "source_url": a.get("source_url", ""), "publication_date": a.get("publication_date", ""),
+                        "extraction_json": None, "error": None})
+    return choices
+
 
 # ---------- sidebar ----------
 st.sidebar.header("Settings")
 mode = st.sidebar.radio("Mode", ["Live (Gemini API)", "Cached demo (no live API call)"])
 live = mode.startswith("Live")
 st.sidebar.caption(f"Model: `{get_model_name()}`" if live else "Cached mode replays a saved real run.")
+
+if live:
+    st.sidebar.subheader("Automated collection")
+    if st.sidebar.button("Fetch latest news"):
+        import ingest
+        with st.spinner("Reading feeds and fetching new people-move articles..."):
+            st.session_state["ingest_stats"] = ingest.run_ingest(conn, ingest.load_feeds(), limit=10)
+    if st.sidebar.button("Run AI on new articles"):
+        import ingest
+        with st.spinner("Extracting people moves from new articles..."):
+            st.session_state["analyze_stats"] = ingest.run_analyze(conn, limit=10)
+    for key in ("ingest_stats", "analyze_stats"):
+        if st.session_state.get(key):
+            st.sidebar.json(st.session_state[key])
 
 st.title("Financial Talent Intelligence")
 st.caption("Prototype: turns financial news about people moves into reviewed, structured data.")
@@ -78,38 +109,47 @@ st.caption("Prototype: turns financial news about people moves into reviewed, st
 st.header("1. Newsletter Analyzer")
 
 if live:
-    options = ["Paste my own text"] + [f"{a['id']}: {a.get('source_name', '')}" for a in articles]
-    choice = st.selectbox("Sample article", options)
-    selected = None if choice == options[0] else articles[options.index(choice) - 1]
-    if not articles:
-        st.info("No articles in data/articles.json yet. Paste text below or add articles to that file.")
+    choices = article_choices()
+    labels = ["Paste my own text"] + [c["label"] for c in choices]
+    choice = st.selectbox(f"Article ({len(choices)} available)", labels)
+    selected = None if choice == labels[0] else choices[labels.index(choice) - 1]
+    if not choices:
+        st.info("No articles yet. Click 'Fetch latest news' in the sidebar, or paste text below.")
 
     text = st.text_area("Article text", value=selected["text"] if selected else "", height=180, key=f"text_{choice}")
     c1, c2, c3 = st.columns(3)
-    source_name = c1.text_input("Source name", value=selected.get("source_name", "") if selected else "")
-    source_url = c2.text_input("Source URL", value=selected.get("source_url", "") if selected else "")
-    pub_date = c3.text_input("Publication date", value=selected.get("publication_date", "") if selected else "")
+    source_name = c1.text_input("Source name", value=selected["source_name"] or "" if selected else "")
+    source_url = c2.text_input("Source URL", value=selected["source_url"] or "" if selected else "")
+    pub_date = c3.text_input("Publication date", value=selected["publication_date"] or "" if selected else "")
+    base_meta = {"article_text": text, "source_name": source_name, "source_url": source_url,
+                 "publication_date": pub_date, "inbox_id": selected["inbox_id"] if selected else None}
 
-    if st.button("Analyze with AI", type="primary"):
+    if selected and selected["error"]:
+        st.warning(f"Last automatic extraction failed: {selected['error']}")
+
+    b1, b2, b3 = st.columns(3)
+    if b1.button("Analyze with AI", type="primary"):
         with st.spinner("Extracting people moves..."):
             try:
                 out = extract_moves(text)
                 set_result(
                     [m.model_dump() for m in out.moves],
-                    {
-                        "mode": "live",
-                        "article_text": text,
-                        "source_name": source_name,
-                        "source_url": source_url,
-                        "publication_date": pub_date,
-                        "model": out.model,
-                        "seconds": out.seconds,
-                        "input_tokens": out.input_tokens,
-                        "output_tokens": out.output_tokens,
-                    },
+                    base_meta | {"mode": "live", "model": out.model, "seconds": out.seconds,
+                                 "input_tokens": out.input_tokens, "output_tokens": out.output_tokens},
                 )
             except ExtractionError as e:
                 st.error(str(e))
+
+    if selected and selected["extraction_json"]:
+        if b2.button("Load automatic AI result"):
+            saved = json.loads(selected["extraction_json"])
+            set_result(saved["moves"], base_meta | {k: saved.get(k) for k in
+                       ("model", "seconds", "input_tokens", "output_tokens")} | {"mode": "batch"})
+
+    if selected and selected["inbox_id"] and b3.button("Skip (not relevant)"):
+        database.set_article_status(conn, selected["inbox_id"], "skipped")
+        st.session_state.pop("moves", None)
+        st.rerun()
 else:
     cache = load_demo_cache()
     if cache is None:
@@ -128,6 +168,8 @@ if meta:
     m3.metric("Output tokens", meta.get("output_tokens") if meta.get("output_tokens") is not None else "n/a")
     if meta.get("mode") == "cached":
         st.caption("These numbers were recorded during the original live run.")
+    if meta.get("mode") == "batch":
+        st.caption("Extracted automatically by the ingestion pipeline. Numbers are from that run.")
 
 # ---------- 2. Review & Approve ----------
 st.header("2. Review & Approve")
@@ -175,9 +217,11 @@ else:
             source_url=meta.get("source_url"),
             publication_date=meta.get("publication_date"),
         )
+        if meta.get("inbox_id"):
+            database.set_article_status(conn, meta["inbox_id"], "approved")
         st.success(f"Saved {inserted} record(s). Skipped {skipped} duplicate or incomplete record(s).")
 
-    if meta.get("mode") == "live" and b2.button("Save as demo cache"):
+    if meta.get("mode") in ("live", "batch") and b2.button("Save as demo cache"):
         payload = {"meta": meta | {"saved_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}, "moves": moves}
         DEMO_CACHE_PATH.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
         st.success("Saved this real run as the cached demo.")

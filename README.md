@@ -6,6 +6,7 @@ A small prototype that turns financial news about people moves into reviewed, st
 Research teams at executive search firms read newsletters and press releases every day and copy people moves (who moved, from where, to where, in what role) into spreadsheets by hand. That takes time, and copied data is hard to search or trust.
 
 ## Solution
+0. **Collect (automated)**: `ingest.py` reads public press-release RSS feeds, keeps only headlines that look like finance people moves, fetches the article text (respecting robots.txt and rate limits) and stores it in a local inbox. It can also run AI extraction on every new article.
 1. **Analyze**: paste an article. An LLM extracts every personnel move into a fixed schema.
 2. **Review & Approve**: each record shows a quote from the article as evidence. If the quote isn't actually in the article, or the move is rumored or ambiguous, the record is flagged for review. A person edits and approves before anything is saved.
 3. **Market Intelligence**: approved records go into SQLite. You can see hiring activity by firm and export to Excel.
@@ -14,6 +15,8 @@ The AI drafts. A person decides.
 
 ## How it works
 ```
+RSS feeds ──> ingest.py (people-move + finance filter, robots.txt, dedupe by URL) ──> SQLite inbox
+                                                                                        │
 article text ──> extractor.py ──> schemas.py (Pydantic validation)
                      │                    │
                 Gemini API          evidence check (quote must exist in article)
@@ -27,7 +30,8 @@ evaluate.py: compares extraction with hand-labeled ground truth
 | `schemas.py` | Shape of one person move (Pydantic) |
 | `extractor.py` | All LLM calls: prompt, structured JSON output, retries, evidence check, optional bio draft |
 | `database.py` | One SQLite table, parameterized SQL, duplicate check |
-| `app.py` | Streamlit UI, live mode and cached demo mode |
+| `ingest.py` | Automated collection from RSS feeds into the inbox, optional batch extraction |
+| `app.py` | Streamlit UI: inbox, review, live mode and cached demo mode |
 | `evaluate.py` | Per-field accuracy against human-labeled ground truth |
 
 ## Setup
@@ -40,13 +44,22 @@ streamlit run app.py
 ```
 Run tests: `pytest -q`
 
+## Automated collection
+```bash
+python ingest.py --check      # verify each feed in feeds.json works
+python ingest.py --analyze    # fetch new articles, then extract moves automatically
+```
+Or use **Fetch latest news** / **Run AI on new articles** in the app sidebar. Extracted results wait in the inbox until a person approves them.
+
+Feeds live in `feeds.json`. Any public RSS or Atom feed can be added. Article text is stored only in the local database, which is not committed.
+
 ## Data
-- `data/articles.json`: real public press-release excerpts, collected by hand. Format:
+- `data/articles.json`: optional hand-picked sources for hard test cases (empty `text` entries are skipped). Format:
   ```json
   [{"id": "a01", "source_name": "Firm press release", "source_url": "https://...",
     "publication_date": "2026-11-20", "text": "..."}]
   ```
-- `data/ground_truth.json`: moves labeled **by hand** for each article id (see the `_example` entry). The model never writes the ground truth.
+- `data/ground_truth.json`: moves labeled **by hand**, keyed by sample id or by the URL of a collected article (see the `_example` entry). The model never writes the ground truth.
 - Test fixtures use obviously fictional names and are marked `FIXTURE`.
 
 ## Evaluation
