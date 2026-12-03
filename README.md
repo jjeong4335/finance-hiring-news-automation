@@ -152,14 +152,15 @@ python evaluate.py
 ```
 
 ## Using the app
-Written for researchers, not developers: plain labels, a short "How this works" note on each tab, and no developer menus.
+Written for researchers, not developers: plain labels and no developer menus.
 
-**Top bar:** **Check for new articles** (collect + AI read), **Get older articles** (pick a date range), how many people are waiting for review, and a ⚙ settings button (Live / Demo mode, which AI model is in use).
+**Top bar (navy):** switch between **Review** (with the number waiting) and **Results**, how many sources are watched and when they were last checked, **Older articles** (pick a date range), **Check now** (collect + AI read), and ⚙ settings (Live / Demo mode, your name, which AI model is in use).
 
-### ① Review new moves
-- **Table**: everyone the AI found, ⚠️ rows first (tinted yellow). The row open below is highlighted in blue. Click any row to open it.
-- **Detail panel**: why a row needs a check, the article quote, a link to the article, and editable fields. **Approve** and **Reject** apply immediately and move to the next person.
-- **Approve all without ⚠️**: one click for every row the checks found nothing wrong with.
+### Review
+- **Filter chips**: All / Needs a look / No flags.
+- **Left, the list**: everyone the AI found, ⚠ rows first (tinted). The selected row is highlighted in blue. Click any row to open it.
+- **Right, the selected person**: why a row needs a look, the article quote with the firm names and titles the AI picked highlighted, a link to the article, and editable fields. **Approve** and **Reject** apply immediately and move to the next person.
+- **Approve N without flags**: one click for every row the checks found nothing wrong with.
 - **Undo** reverses your last action. **Recently approved / rejected** lists the last 20, each with Undo. Nothing is deleted, and undoing an approval keeps your edits.
 - Below: **Double-check what was skipped** (spot-check the filters) and **Add an article yourself**: paste a link and click **Get text** (title, source and date fill in automatically), or paste the text directly, e.g. from an email newsletter. Sites that block automated access or need a login aren't worked around; the app asks you to paste the text instead.
 
@@ -173,8 +174,8 @@ Shortcuts use Option (⌥), so typing never triggers them. They work while a fie
 | ⌥N | Next ⚠️ |
 | ⌥Z | Undo |
 
-### ② Results & export
-Counts, hiring by firm, the **Desk & team map** (busiest firm first), all approved moves, **Download Excel**, "How accurate is the AI?", and candidate bio drafts built only from approved records.
+### Results
+A 30 days / 90 days / All period switch, four summary cards (approved moves, firms, senior moves, waiting for review), **Net hiring by firm** (joined minus left), the **Desk map** for a chosen firm (busiest first; joined / left / promoted), "How accurate is the AI?", **Download Excel**, the full list of approved moves, filter mistakes for engineers, and candidate bio drafts built only from approved records.
 
 ### Cached demo mode
 After a good live run, click **Save as demo example**. Then ⚙ → **Demo** replays that real result, clearly labeled. Use it if the network or API fails during a presentation.

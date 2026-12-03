@@ -1,9 +1,10 @@
 """Streamlit UI.
 
-Layout: a toolbar on top, then two tabs.
-  Review    the queue as a full-width table (click a row to highlight it), a detail panel to
-            edit / save / discard it, undo, plus spot-checks and single-article analysis.
-  Analysis  market intelligence, desk & team map, AI quality, Excel export, candidate bios.
+Layout: a navy top bar (navigation, collection status, actions), then one of two views.
+  Review    split view: the queue table on the left (click a row), the selected person on the
+            right with the highlighted article quote, editable fields, Approve / Reject. Below:
+            recent actions (undo), spot-checks of what was skipped, adding an article yourself.
+  Results   KPI cards, net hiring by firm, desk map, AI accuracy, Excel download, engineer views.
 
 Keyboard (Option/Alt + key, so normal typing never triggers anything):
   ⌥S save · ⌥D discard · ⌥J next · ⌥K previous · ⌥N next flagged · ⌥Z undo
@@ -11,7 +12,9 @@ Keyboard (Option/Alt + key, so normal typing never triggers anything):
 Run with:  streamlit run app.py
 """
 
+import html
 import json
+import re
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -35,16 +38,73 @@ TABLE_COLUMNS = ["flag", "full_name", "type_label", "previous_firm", "new_firm",
                  "effective_date", "location", "publication_date", "article_title", "source_url"]
 
 st.set_page_config(page_title="Financial Talent Intelligence", layout="wide", initial_sidebar_state="collapsed")
+NAVY, NAVY_DARK, AMBER, ORANGE, MUTED = "#1F3A5F", "#0F2440", "#F5B544", "#E8833A", "#6B7280"
 st.markdown(
     """
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
     <style>
-    h1, h2, h3 { color: #1F3A5F; }
-    div[data-testid="stMetric"] { border: 1px solid #E3E6EA; border-radius: 6px; padding: 10px 14px; }
+    .stApp, .stApp p, .stApp li, .stApp input, .stApp textarea, .stApp label, .stApp h1, .stApp h2, .stApp h3, .stApp h4 { font-family: Inter, system-ui, sans-serif; }
+    .stApp { background: #F6F7F9; }
+    header[data-testid="stHeader"], div[data-testid="stToolbar"], div[data-testid="stDecoration"],
     div[data-testid="stSidebarCollapsedControl"] { display: none; }
-    header[data-testid="stHeader"], div[data-testid="stToolbar"], div[data-testid="stDecoration"] { display: none; }
-    .block-container { padding-top: 1.2rem; }
-    .howto { background: #F5F7FA; border-left: 4px solid #1F3A5F; padding: 10px 14px; border-radius: 4px;
-             color: #333; font-size: 0.95rem; margin-bottom: 0.6rem; }
+    .block-container { padding-top: 0 !important; max-width: 1440px; }
+    h1, h2, h3 { color: #111827; letter-spacing: -0.01em; }
+    /* navy top bar (full width) */
+    .st-key-topbar { background: #0F2440; box-shadow: 0 0 0 100vmax #0F2440; clip-path: inset(0 -100vmax); padding: 10px 0; margin-bottom: 22px; }
+    .st-key-topbar p, .st-key-topbar span, .st-key-topbar label { color: #C7D2E0; }
+    .st-key-topbar .brand { color: #FFFFFF; font-weight: 600; font-size: 15px; display: flex; align-items: center; gap: 10px; }
+    .st-key-topbar .brand i { width: 28px; height: 28px; border-radius: 7px; background: #FFFFFF; display: inline-flex;
+                              align-items: center; justify-content: center; }
+    .st-key-topbar .status { font-size: 13px; display: flex; align-items: center; gap: 8px; }
+    .st-key-topbar .status b { width: 8px; height: 8px; border-radius: 50%; background: #4ADE80; display: inline-block; }
+    .st-key-topbar button { border-radius: 8px !important; }
+    .st-key-topbar [data-testid="stBaseButton-secondary"], .st-key-topbar [data-testid="stPopoverButton"] {
+        background: transparent; color: #FFFFFF; border: 1px solid rgba(255,255,255,0.25); }
+    .st-key-topbar [data-testid="stBaseButton-primary"] { background: #FFFFFF; color: #0F2440; border: 0; font-weight: 600; }
+    .st-key-topbar .st-key-view [role="radiogroup"] { gap: 4px; }
+    .st-key-topbar .st-key-view button { background: transparent; border: 0; border-radius: 8px !important; }
+    .st-key-topbar .st-key-view button p { color: #C7D2E0; font-weight: 500; }
+    .st-key-topbar .st-key-view button[aria-checked="true"] { background: rgba(255,255,255,0.14); }
+    .st-key-topbar .st-key-view button[aria-checked="true"] p { color: #FFFFFF; }
+    .st-key-topbar [data-testid="stBaseButton-primary"] p { color: #0F2440; font-weight: 600; }
+    .st-key-topbar [data-testid="stPopoverButton"] p, .st-key-topbar [data-testid="stPopoverButton"] span { color: #FFFFFF; }
+    .st-key-topbar .status { color: #C7D2E0; }
+    [class*="st-key-card"] h4 { font-size: 17px; margin-bottom: 0; }
+    [class*="st-key-card"] .sub { font-size: 13px; margin: 2px 0 14px; }
+    /* cards */
+    .st-key-detail, .st-key-tablecard, [class*="st-key-card"] { background: #FFFFFF; border: 1px solid #E3E7EC;
+        border-radius: 12px; padding: 20px 22px; }
+    .kpi { background: #FFFFFF; border: 1px solid #E3E7EC; border-radius: 12px; padding: 16px 20px; }
+    .kpi .l { font-size: 13px; color: #6B7280; font-weight: 500; }
+    .kpi .v { font-size: 30px; font-weight: 700; letter-spacing: -0.02em; margin-top: 4px; color: #111827; }
+    .kpi .n { font-size: 12px; color: #4B5563; margin-top: 2px; }
+    .sub { font-size: 14px; color: #4B5563; margin: -6px 0 14px; }
+    .eyebrow { font-size: 12px; font-weight: 600; color: #6B7280; text-transform: uppercase; letter-spacing: .04em; margin: 4px 0 6px; }
+    .quote { background: #F6F7F9; border-radius: 8px; padding: 12px 14px; font-size: 14px; line-height: 1.6; color: #1F2937; }
+    .quote mark { background: #DCE7F5; color: inherit; padding: 0 2px; border-radius: 3px; }
+    .flagbox { background: #FFF7E6; border: 1px solid #F5D28A; border-radius: 8px; padding: 10px 14px;
+               font-size: 13px; color: #7A4B00; line-height: 1.5; margin-bottom: 10px; }
+    .keys { font-size: 12px; color: #6B7280; display: flex; gap: 16px; flex-wrap: wrap; margin-top: 6px; }
+    .keys b { color: #374151; font-family: ui-monospace, monospace; }
+    .bars { display: flex; flex-direction: column; gap: 11px; }
+    .bar { display: grid; grid-template-columns: 140px minmax(0,1fr) 40px; gap: 12px; align-items: center; font-size: 13px; }
+    .bar .t { height: 10px; background: #EEF0F3; border-radius: 5px; overflow: hidden; }
+    .bar .t i { display: block; height: 100%; border-radius: 5px; }
+    .bar .nm { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .bar .num { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .desks { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+    .desk { border: 1px solid #EEF0F3; border-radius: 10px; padding: 14px; }
+    .desk .h { display: flex; justify-content: space-between; align-items: baseline; font-size: 14px; font-weight: 600; }
+    .desk .h span { font-size: 12px; color: #4B5563; font-weight: 400; }
+    .desk .p { display: flex; align-items: center; gap: 8px; font-size: 13px; margin-top: 9px; }
+    .desk .p i { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+    .desk .p em { color: #6B7280; margin-left: auto; font-style: normal; white-space: nowrap; }
+    .legend { display: flex; gap: 16px; font-size: 12px; color: #4B5563; margin-top: 12px; }
+    .legend i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+    .meter .row { display: flex; justify-content: space-between; font-size: 13px; color: #4B5563; }
+    .meter .row b { color: #111827; }
+    .meter .t { height: 6px; background: #EEF0F3; border-radius: 3px; margin-top: 8px; overflow: hidden; }
+    .meter .t i { display: block; height: 100%; border-radius: 3px; }
     </style>
     """,
     unsafe_allow_html=True,
@@ -117,71 +177,119 @@ def reviewer() -> str:
 
 queue = database.pending_moves(conn)
 flagged_total = sum(1 for r in queue if r["needs_review"])
+last_fetch = conn.execute("SELECT MAX(fetched_at) FROM articles").fetchone()[0]
+active_sources = sum(1 for f in json.loads(Path("feeds.json").read_text()) if f.get("enabled", True)) \
+    if Path("feeds.json").exists() else 0
 
-bar_title, bar_fetch, bar_period, bar_info, bar_settings = st.columns([3.4, 1.9, 1.7, 2.2, 0.6],
-                                                                  vertical_alignment="center")
-bar_title.markdown("### Financial Talent Intelligence")
-with bar_settings.popover("", icon=":material/settings:", help="Settings"):
-    mode = st.radio("Mode", ["Live", "Demo (replay a saved example, no internet needed)"], key="mode")
-    st.text_input("Your name", key="reviewer_name",
-                  help="Saved with each approve / reject / restore, so decisions by different people can be compared")
-    st.caption(f"AI: {get_provider()} · {get_model_name()} · instructions v{PROMPT_VERSION}")
-live = mode == "Live"
 
-if live and bar_fetch.button("Check for new articles", type="primary", width="stretch",
-                             help="Looks at the news sources, keeps articles about people changing jobs, "
-                                  "and has the AI pull out who moved where"):
-    import ingest
-    with st.spinner("Checking the news sources..."):
-        fetched = ingest.run_ingest(conn, ingest.load_feeds(), limit=20)
-    with st.spinner("Reading the articles..."):
-        analyzed = ingest.run_analyze(conn, limit=20)
-    flash(f"{fetched['saved']} new article(s), {analyzed['extracted']} with people moves"
-          + (f", {analyzed['errors']} could not be read (will retry)" if analyzed["errors"] else ""))
-    st.rerun()
+def ago(iso: str | None) -> str:
+    if not iso:
+        return "never"
+    minutes = int((datetime.now(timezone.utc) - datetime.fromisoformat(iso)).total_seconds() // 60)
+    return "just now" if minutes < 1 else f"{minutes} min ago" if minutes < 60 else \
+        f"{minutes // 60} h ago" if minutes < 1440 else f"{minutes // 1440} d ago"
 
-if live:
-    with bar_period.popover("Get older articles", width="stretch"):
-        today = date.today()
-        period = st.date_input("Published between", value=(today - timedelta(days=14), today),
-                               max_value=today, format="YYYY-MM-DD")
-        pages = st.number_input("How far back to look (pages per source)", min_value=1, max_value=50, value=10)
-        st.caption("Takes a few seconds per article. Results appear in the review list.")
-        if st.button("Get articles", type="primary", width="stretch",
-                     disabled=not (isinstance(period, tuple) and len(period) == 2)):
-            import ingest
-            since, until = (d.isoformat() for d in period)
-            with st.spinner(f"Collecting articles from {since} to {until}..."):
-                got = ingest.run_backfill(conn, ingest.load_feeds(), since, until, max_pages=int(pages))
-            with st.spinner("Reading the articles..."):
-                done = ingest.run_analyze(conn, limit=200)
-            flash(f"{since} to {until}: {got['saved']} new article(s) from {got['pages_read']} feed page(s), "
-                  f"{done['extracted']} with people moves")
-            st.rerun()
 
-bar_info.markdown(
-    f"**{len(queue)}** to review" + (f" · **{flagged_total}** need a closer look" if flagged_total else "")
-    if queue else "Nothing to review")
+with st.container(key="topbar"):
+    t_brand, t_nav, t_status, t_older, t_check, t_set = st.columns([2.1, 2.2, 2.6, 1.5, 1.2, 0.5],
+                                                                   vertical_alignment="center")
+    t_brand.markdown('<div class="brand"><i><svg width="16" height="16" viewBox="0 0 24 24" fill="none" '
+                     'stroke="#0F2440" stroke-width="2.4"><path d="M4 17l5-5 4 4 7-8"/></svg></i>'
+                     'Talent Intelligence</div>', unsafe_allow_html=True)
+    view = t_nav.segmented_control("View", ["Review", "Results"], default="Review", required=True, key="view",
+                                   label_visibility="collapsed",
+                                   format_func=lambda v: f"Review · {len(queue)}" if v == "Review" and queue else v)
+    t_status.markdown(f'<div class="status"><b></b>{active_sources} sources · checked {ago(last_fetch)}</div>',
+                      unsafe_allow_html=True)
+    with t_set.popover("", icon=":material/settings:", help="Settings"):
+        mode = st.radio("Mode", ["Live", "Demo (replay a saved example, no internet needed)"], key="mode")
+        st.text_input("Your name", key="reviewer_name",
+                      help="Saved with each approve / reject / restore, so decisions by different people can be compared")
+        st.caption(f"AI: {get_provider()} · {get_model_name()} · instructions v{PROMPT_VERSION}")
+    live = mode == "Live"
 
-tab_review, tab_analysis = st.tabs(["① Review new moves", "② Results & export"])
+    if live and t_check.button("Check now", type="primary", width="stretch",
+                               help="Look at the news sources now, keep people-move articles, and have the AI read them"):
+        import ingest
+        with st.spinner("Checking the news sources..."):
+            fetched = ingest.run_ingest(conn, ingest.load_feeds(), limit=20)
+        with st.spinner("Reading the articles..."):
+            analyzed = ingest.run_analyze(conn, limit=20)
+        flash(f"{fetched['saved']} new article(s), {analyzed['extracted']} with people moves"
+              + (f", {analyzed['errors']} could not be read (will retry)" if analyzed["errors"] else ""))
+        st.rerun()
+
+    if live:
+        with t_older.popover("Older articles", width="stretch"):
+            today = date.today()
+            period = st.date_input("Published between", value=(today - timedelta(days=14), today),
+                                   max_value=today, format="YYYY-MM-DD")
+            pages = st.number_input("How far back to look (pages per source)", min_value=1, max_value=50, value=10)
+            st.caption("Takes a few seconds per article. Results appear in the review list.")
+            if st.button("Get articles", type="primary", width="stretch",
+                         disabled=not (isinstance(period, tuple) and len(period) == 2)):
+                import ingest
+                since, until = (d.isoformat() for d in period)
+                with st.spinner(f"Collecting articles from {since} to {until}..."):
+                    got = ingest.run_backfill(conn, ingest.load_feeds(), since, until, max_pages=int(pages))
+                with st.spinner("Reading the articles..."):
+                    done = ingest.run_analyze(conn, limit=200)
+                flash(f"{since} to {until}: {got['saved']} new article(s) from {got['pages_read']} feed page(s), "
+                      f"{done['extracted']} with people moves")
+                st.rerun()
+
+
+def highlight(quote: str, terms: list) -> str:
+    """Escape the quote, then mark the firm names and titles that were extracted from it."""
+    out = html.escape(quote or "")
+    for term in sorted({t for t in terms if isinstance(t, str) and len(t) > 2}, key=len, reverse=True):
+        out = re.sub(re.escape(html.escape(term)), lambda m: f"<mark>{m.group(0)}</mark>", out, flags=re.IGNORECASE)
+    return out
+
 
 # =====================================================================
-# Review tab
+# Review view
 # =====================================================================
-with tab_review:
-    st.markdown(
-        '<div class="howto"><b>How this works.</b> The AI reads financial news and lists people who changed jobs. '
-        "Check each one against the article quote, fix anything wrong, then <b>Approve</b> it or <b>Reject</b> it. "
-        "Approved moves go to <i>Results & export</i>. Rows marked ⚠️ need a closer look. "
-        "Made a mistake? Click <b>Undo</b>.</div>", unsafe_allow_html=True)
+if view == "Review":
+    head_l, head_r = st.columns([3, 2], vertical_alignment="bottom")
+    head_l.markdown("## Review new moves")
+    head_l.markdown(f'<p class="sub">{"The AI found " + str(len(queue)) + " people who changed jobs. " if queue else ""}'
+                    "Check each against the article, then approve or reject.</p>", unsafe_allow_html=True)
+
     if not queue:
-        st.info("You're all caught up. Click **Check for new articles** at the top to look for more.")
+        with head_r:
+            if st.button("Undo", icon=":material/undo:", shortcut="Alt+Z", help="Undo your last approve or reject"):
+                flash(database.undo_last(conn))
+                st.rerun()
+        st.info("You're all caught up. Click **Check now** at the top to look for more.")
     else:
         qdf = pd.DataFrame(queue)
         qdf = qdf.sort_values("needs_review", ascending=False, kind="stable").reset_index(drop=True)
-        qdf["flag"] = qdf["needs_review"].map({True: "⚠️", False: ""})
-        qdf["type_label"] = qdf["movement_type"].map(TYPE_LABELS).fillna(qdf["movement_type"])
-        ids = qdf["move_id"].tolist()
+        unflagged = qdf[~qdf["needs_review"]]
+
+        with head_r:
+            r1, r2 = st.columns([1, 1.6])
+            if r1.button("Undo", icon=":material/undo:", shortcut="Alt+Z", width="stretch",
+                         help="Undo your last approve or reject"):
+                flash(database.undo_last(conn))
+                st.rerun()
+            if r2.button(f"Approve {len(unflagged)} without flags", type="primary", width="stretch",
+                         disabled=unflagged.empty,
+                         help="Approves every row the checks found nothing wrong with. You can undo any of them."):
+                ins, skp = database.approve_queue_rows(conn, unflagged.to_dict("records"), reviewer())
+                flash(f"Approved {ins}" + (f" ({skp} were already saved)" if skp else "")
+                      + ". Undo any of them under Recently approved / rejected.")
+                st.rerun()
+
+        # -- filter chips --
+        n_flag = int(qdf["needs_review"].sum())
+        chips = {f"All {len(qdf)}": None, f"Needs a look {n_flag}": True, f"No flags {len(qdf) - n_flag}": False}
+        pick = st.pills("Filter", list(chips), default=list(chips)[0], key="chip", label_visibility="collapsed")
+        want = chips.get(pick)
+        shown = qdf if want is None else qdf[qdf["needs_review"] == want].reset_index(drop=True)
+        if shown.empty:
+            shown = qdf
+        ids = shown["move_id"].tolist()
         if st.session_state.get("cur_move") not in ids:
             st.session_state["cur_move"] = ids[0]
         pos = ids.index(st.session_state["cur_move"])
@@ -189,110 +297,100 @@ with tab_review:
         def go_to(index: int):
             st.session_state["cur_move"] = ids[max(0, min(index, len(ids) - 1))]
 
-        def next_after_action() -> str | None:
-            """Where to land after the current row leaves the queue."""
+        def next_after_action():
             if pos + 1 < len(ids):
                 return ids[pos + 1]
             return ids[pos - 1] if pos > 0 else None
 
-        # -- actions above the table --
-        unflagged = qdf[~qdf["needs_review"]]
-        a1, a2, a3 = st.columns([2, 1.3, 4.7], vertical_alignment="center")
-        if a1.button(f"Approve all {len(unflagged)} without ⚠️", disabled=unflagged.empty,
-                     help="Approves every row the checks found nothing wrong with. You can undo any of them."):
-            ins, skp = database.approve_queue_rows(conn, unflagged.drop(columns=["flag", "type_label"]).to_dict("records"),
-                                                   reviewer())
-            flash(f"Approved {ins}" + (f" ({skp} were already saved)" if skp else "")
-                  + ". Undo any of them under Recently approved / rejected.")
-            st.rerun()
-        if a2.button("Undo", icon=":material/undo:", shortcut="Alt+Z", help="Undo your last approve or reject"):
-            flash(database.undo_last(conn))
-            st.rerun()
-        a3.caption(f"{len(qdf)} people from {qdf['article_id'].nunique()} articles. "
-                   "Click a row to see it below. Shortcuts: ⌥S approve · ⌥D reject · ⌥J/⌥K next/previous · ⌥Z undo")
+        left, right = st.columns([1.55, 1], gap="medium")
 
-        # -- the table: full width, tall, one highlighted row --
-        def row_colors(r):
-            if r.name == pos:
-                color = "background-color: #CFE0F5; font-weight: 600"   # the row open below
-            elif qdf.at[r.name, "needs_review"]:
-                color = "background-color: #FFF4DC"                       # needs a look
-            else:
-                color = ""
-            return [color] * len(r)
+        # -- left: the table --
+        with left:
+            with st.container(key="tablecard"):
+                table = pd.DataFrame({
+                    "flag": shown["needs_review"].map({True: "⚠", False: ""}),
+                    "person": shown["full_name"],
+                    "what": shown["movement_type"].map(TYPE_LABELS).fillna(shown["movement_type"]),
+                    "move": [f"{blank(f) or '—'}  →  {blank(t) or '—'}" for f, t in zip(shown["previous_firm"], shown["new_firm"])],
+                    "role": shown["new_title"].map(blank),
+                    "published": shown["publication_date"].map(blank),
+                })
 
-        event = st.dataframe(
-            qdf[TABLE_COLUMNS].style.apply(row_colors, axis=1),
-            key=f"queue_table_{st.session_state['cur_move']}",   # new key = selection follows the current row
-            on_select="rerun",
-            selection_mode="single-row",
-            selection_default={"selection": {"rows": [pos]}},
-            hide_index=True,
-            width="stretch",
-            height=min(35 * (len(qdf) + 1) + 3, 620),
-            placeholder="",
-            column_config={
-                "flag": st.column_config.TextColumn("", width=40),
-                "full_name": st.column_config.TextColumn("Name"),
-                "type_label": "What happened",
-                "previous_firm": "Moved from",
-                "new_firm": "Moved to",
-                "new_title": "New title",
-                "desk_or_team": "Desk / team",
-                "effective_date": "When",
-                "location": "Location",
-                "publication_date": "Published",
-                "article_title": st.column_config.TextColumn("Article", width="large"),
-                "source_url": st.column_config.LinkColumn("Source", display_text="open ↗"),
-            },
-        )
-        clicked = event.selection.rows
-        if clicked and clicked[0] != pos:
-            go_to(clicked[0])
-            st.rerun()
+                def row_colors(r):
+                    if r.name == pos:
+                        return ["background-color: #EEF3FA; font-weight: 600"] * len(r)
+                    if shown.at[r.name, "needs_review"]:
+                        return ["background-color: #FFF8EA"] * len(r)
+                    return [""] * len(r)
 
-        # -- detail panel for the highlighted row --
-        row = qdf.iloc[pos].to_dict()
+                event = st.dataframe(
+                    table.style.apply(row_colors, axis=1),
+                    key=f"queue_table_{st.session_state['cur_move']}_{pick}",
+                    on_select="rerun", selection_mode="single-row",
+                    selection_default={"selection": {"rows": [pos]}},
+                    hide_index=True, width="stretch", placeholder="",
+                    height=min(35 * (len(table) + 1) + 3, 640),
+                    column_config={
+                        "flag": st.column_config.TextColumn("", width=36),
+                        "person": "Person", "what": "What happened", "move": "Moved from → to",
+                        "role": "New role", "published": "Published"},
+                )
+                st.markdown('<div class="keys"><span><b>⌥J / ⌥K</b> next / previous</span><span><b>⌥N</b> next flagged'
+                            '</span><span><b>⌥S</b> approve</span><span><b>⌥D</b> reject</span><span><b>⌥Z</b> undo</span></div>',
+                            unsafe_allow_html=True)
+            clicked = event.selection.rows
+            if clicked and clicked[0] != pos:
+                go_to(clicked[0])
+                st.rerun()
+
+        # -- right: the selected person --
+        row = shown.iloc[pos].to_dict()
         cur = row["move_id"]
-        with st.container(border=True):
-            h1, h2 = st.columns([4, 6], vertical_alignment="center")
-            h1.markdown(f"### {row['full_name']}  \n:gray[{pos + 1} of {len(qdf)} · {row['article_title']}]")
-            n1, n2, n3, n4 = h2.columns(4)
-            if n1.button("Prev", shortcut="Alt+K", width="stretch", disabled=pos == 0):
-                go_to(pos - 1)
-                st.rerun()
-            if n2.button("Next", shortcut="Alt+J", width="stretch", disabled=pos == len(ids) - 1):
-                go_to(pos + 1)
-                st.rerun()
-            flagged_after = [i for i in list(range(pos + 1, len(ids))) + list(range(0, pos))
-                             if qdf.at[i, "needs_review"]]
-            if n3.button("Next ⚠️", shortcut="Alt+N", width="stretch", disabled=not flagged_after):
-                go_to(flagged_after[0])
-                st.rerun()
-            n4.link_button("Open article", row["source_url"], icon=":material/open_in_new:", width="stretch")
+        with right:
+            with st.container(key="detail"):
+                st.markdown(f'<div style="font-size:12px;color:#6B7280">{pos + 1} of {len(ids)} · '
+                            f'{html.escape(blank(row["source_name"]))}</div>', unsafe_allow_html=True)
+                d1, d2 = st.columns([3, 1.3], vertical_alignment="center")
+                d1.markdown(f"### {html.escape(blank(row['full_name']))}")
+                d2.link_button("Article", row["source_url"], icon=":material/open_in_new:", width="stretch")
+                if row["needs_review"]:
+                    st.markdown(f'<div class="flagbox"><b>Needs a look.</b> '
+                                f'{html.escape(row["review_reason"] or "The AI was unsure about this one.")}</div>',
+                                unsafe_allow_html=True)
+                st.markdown('<div class="eyebrow">From the article</div>', unsafe_allow_html=True)
+                terms = [row.get(k) for k in ("previous_firm", "new_firm", "previous_title", "new_title", "full_name")]
+                st.markdown(f'<div class="quote">“{highlight(row["evidence"], terms)}”</div>', unsafe_allow_html=True)
 
-            if row["needs_review"]:
-                st.warning(f"**Why to check:** {row['review_reason'] or 'The AI was unsure about this one.'}", icon="⚠️")
-            st.markdown(f"**What the article says:**  \n> {row['evidence']}")
-
-            with st.form(key=f"edit_{cur}", border=False):
-                f1, f2, f3, f4 = st.columns(4)
-                values = {
-                    "full_name": f1.text_input("Name", blank(row["full_name"])),
-                    "previous_firm": f2.text_input("From firm", blank(row["previous_firm"])),
-                    "previous_title": f3.text_input("Previous title", blank(row["previous_title"])),
-                    "movement_type": f4.selectbox(
-                        "What happened", MOVEMENT_TYPES, format_func=lambda t: TYPE_LABELS.get(t, t),
-                        index=MOVEMENT_TYPES.index(row["movement_type"]) if row["movement_type"] in MOVEMENT_TYPES else 0),
-                    "new_firm": f1.text_input("To firm", blank(row["new_firm"])),
-                    "new_title": f2.text_input("New title", blank(row["new_title"])),
-                    "desk_or_team": f3.text_input("Desk / team", blank(row["desk_or_team"])),
-                    "effective_date": f4.text_input("When (if the article says)", blank(row["effective_date"])),
-                    "location": f1.text_input("Location", blank(row["location"])),
-                }
-                s1, s2, _ = st.columns([1, 1, 4])
-                save = s1.form_submit_button("Approve", type="primary", shortcut="Alt+S", width="stretch")
-                discard = s2.form_submit_button("Reject", shortcut="Alt+D", width="stretch")
+                with st.form(key=f"edit_{cur}", border=False):
+                    g1, g2 = st.columns(2)
+                    values = {
+                        "full_name": g1.text_input("Name", blank(row["full_name"])),
+                        "movement_type": g2.selectbox(
+                            "What happened", MOVEMENT_TYPES, format_func=lambda t: TYPE_LABELS.get(t, t),
+                            index=MOVEMENT_TYPES.index(row["movement_type"]) if row["movement_type"] in MOVEMENT_TYPES else 0),
+                        "previous_firm": g1.text_input("Moved from", blank(row["previous_firm"])),
+                        "new_firm": g2.text_input("Moved to", blank(row["new_firm"])),
+                        "previous_title": g1.text_input("Previous title", blank(row["previous_title"])),
+                        "new_title": g2.text_input("New title", blank(row["new_title"])),
+                        "desk_or_team": g1.text_input("Desk / team", blank(row["desk_or_team"])),
+                        "location": g2.text_input("Location", blank(row["location"])),
+                        "effective_date": g1.text_input("When (if the article says)", blank(row["effective_date"])),
+                    }
+                    b1, b2 = st.columns(2)
+                    save = b1.form_submit_button("Approve", type="primary", shortcut="Alt+S", width="stretch")
+                    discard = b2.form_submit_button("Reject", shortcut="Alt+D", width="stretch")
+                n1, n2, n3 = st.columns(3)
+                if n1.button("Prev", shortcut="Alt+K", width="stretch", disabled=pos == 0):
+                    go_to(pos - 1)
+                    st.rerun()
+                if n2.button("Next", shortcut="Alt+J", width="stretch", disabled=pos == len(ids) - 1):
+                    go_to(pos + 1)
+                    st.rerun()
+                flagged_after = [i for i in list(range(pos + 1, len(ids))) + list(range(0, pos))
+                                 if shown.at[i, "needs_review"]]
+                if n3.button("Next ⚠", shortcut="Alt+N", width="stretch", disabled=not flagged_after):
+                    go_to(flagged_after[0])
+                    st.rerun()
             if save or discard:
                 target = next_after_action()
                 if save:
@@ -304,6 +402,7 @@ with tab_review:
                 st.session_state["cur_move"] = target
                 st.rerun()
 
+    st.write("")
     # -- recent actions: undo anything, not only the last one --
     recent = database.recent_actions(conn, limit=20)
     with st.expander(f"Recently approved / rejected ({len(recent)})"):
@@ -537,86 +636,129 @@ with tab_review:
                 st.success("Saved this real run as the cached demo.")
 
 # =====================================================================
-# Analysis tab
+# Results view
 # =====================================================================
-with tab_analysis:
-    st.markdown('<div class="howto">Everything below comes from moves you approved. Numbers reflect the news '
-                "collected here, not the whole market. Use <b>Download Excel</b> to work with the data.</div>",
-                unsafe_allow_html=True)
-    data = database.load_moves(conn)
+else:
+    all_data = database.load_moves(conn)
+    h_l, h_m, h_r = st.columns([3, 1.4, 1.2], vertical_alignment="bottom")
+    h_l.markdown("## Results")
+    h_l.markdown('<p class="sub">Approved moves only. Reflects the news collected here, not the whole market.</p>',
+                 unsafe_allow_html=True)
+    period = h_m.segmented_control("Period", ["30 days", "90 days", "All"], default="All", required=True,
+                                   key="period", label_visibility="collapsed")
+    h_r.download_button("Download Excel", data=exporter.build_workbook(conn), file_name="people_moves.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        type="primary", icon=":material/download:", width="stretch")
 
+    data = all_data
+    if period != "All" and len(all_data):
+        days = 30 if period == "30 days" else 90
+        when = all_data["publication_date"].fillna(all_data["approved_at"].str[:10])
+        data = all_data[when >= (date.today() - timedelta(days=days)).isoformat()]
+
+    def kpi(col, label, value, note):
+        col.markdown(f'<div class="kpi"><div class="l">{label}</div><div class="v">{value}</div>'
+                     f'<div class="n">{note}</div></div>', unsafe_allow_html=True)
+
+    senior = data["new_title"].fillna("").str.contains(
+        r"managing director|\bmd\b|partner|head of|chief|\bcio\b|\bcfo\b|\bceo\b|president",
+        case=False, regex=True) if len(data) else pd.Series(dtype=bool)
+    firms_n = pd.concat([data["new_firm"], data["previous_firm"]]).dropna().nunique() if len(data) else 0
     k1, k2, k3, k4 = st.columns(4)
-    k1.metric("Approved moves", len(data))
-    firms = pd.concat([data["new_firm"], data["previous_firm"]]).dropna().nunique() if len(data) else 0
-    k2.metric("Firms", firms)
-    k3.metric("New hires", int((data["movement_type"] == "new_hire").sum()) if len(data) else 0)
-    k4.metric("Promotions", int((data["movement_type"] == "promotion").sum()) if len(data) else 0)
+    kpi(k1, "Approved moves", len(data), f"{int((data['movement_type'] == 'new_hire').sum()) if len(data) else 0} "
+                                         "joined a new firm")
+    kpi(k2, "Firms", firms_n, "appearing as from or to")
+    kpi(k3, "Senior moves", int(senior.sum()) if len(data) else 0, "MD, partner, head, chief, president")
+    kpi(k4, "Waiting for review", len(queue), f"{flagged_total} need a closer look" if flagged_total else "nothing flagged")
+    st.write("")
 
     if len(data):
-        left, right = st.columns(2)
-        with left:
-            hires = data[data["movement_type"] == "new_hire"]["new_firm"].dropna().value_counts()
-            if len(hires):
-                st.subheader("Hiring activity by firm")
-                st.bar_chart(hires, color="#1F3A5F", horizontal=True)
-        with right:
-            st.subheader("Desk & team map")
-            flows = exporter.firm_flows(data)
-            busiest = flows["firm"].value_counts().index.tolist()      # most active firms first
-            firm = st.selectbox("Firm", busiest)
-            team_view = flows[flows["firm"] == firm]
-            if len(team_view):
-                st.dataframe(team_view.drop(columns=["firm", "publication_date"]), width="stretch", hide_index=True,
-                             placeholder="",
-                             column_config={
-                                 "desk_or_team": "Desk / team", "direction": "What happened", "full_name": "Name",
-                                 "title": "Title", "other_firm": "Other firm", "effective_date": "When",
-                                 "source_url": st.column_config.LinkColumn("Source", display_text="open ↗")})
-                counts = team_view["direction"].value_counts()
-                st.caption(f"{firm}: " + ", ".join(f"{counts[d]} {d}" for d in exporter.DIRECTION_ORDER if d in counts)
-                           + f" · across {team_view['desk_or_team'].nunique()} desk(s) or team(s).")
-
-        st.subheader("All approved moves")
-        view = data.assign(movement_type=data["movement_type"].map(TYPE_LABELS).fillna(data["movement_type"]))
-        st.dataframe(
-            view[["full_name", "movement_type", "previous_firm", "previous_title", "new_firm", "new_title",
-                  "desk_or_team", "effective_date", "location", "publication_date", "evidence", "source_url"]],
-            width="stretch", hide_index=True, placeholder="",
-            height=min(35 * (len(view) + 1) + 3, 520),
-            column_config={
-                "full_name": "Name", "movement_type": "What happened", "previous_firm": "Moved from",
-                "previous_title": "Previous title", "new_firm": "Moved to", "new_title": "New title",
-                "desk_or_team": "Desk / team", "effective_date": "When", "location": "Location",
-                "publication_date": "Published", "evidence": st.column_config.TextColumn("Article quote", width="large"),
-                "source_url": st.column_config.LinkColumn("Source", display_text="open ↗")})
-        st.download_button(
-            "Download Excel",
-            data=exporter.build_workbook(conn),
-            file_name="people_moves.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            type="primary",
-        )
+        flows = exporter.firm_flows(data)
+        c_left, c_right = st.columns([1, 1.6], gap="medium")
+        with c_left:
+            with st.container(key="card_net"):
+                st.markdown("#### Net hiring by firm")
+                st.markdown('<p class="sub">Joined minus left</p>', unsafe_allow_html=True)
+                joined = flows[flows["direction"] == "joined"]["firm"].value_counts()
+                left_n = flows[flows["direction"] == "left"]["firm"].value_counts()
+                net = joined.sub(left_n, fill_value=0).astype(int)
+                net = net[net != 0].sort_values(ascending=False)
+                top = pd.concat([net.head(6), net.tail(4)]).loc[lambda x: ~x.index.duplicated()]
+                scale = max(1, int(net.abs().max())) if len(net) else 1
+                bars = "".join(
+                    f'<div class="bar"><span class="nm">{html.escape(f)}</span><span class="t"><i style="width:'
+                    f'{abs(v) / scale * 100:.0f}%;background:{NAVY if v > 0 else ORANGE}"></i></span>'
+                    f'<span class="num">{v:+d}</span></div>' for f, v in top.items())
+                st.markdown(f'<div class="bars">{bars or "<span class=sub>No net changes yet.</span>"}</div>',
+                            unsafe_allow_html=True)
+        with c_right:
+            with st.container(key="card_desk"):
+                dh_l, dh_r = st.columns([2, 1.3], vertical_alignment="bottom")
+                busiest = flows["firm"].value_counts().index.tolist()
+                firm = dh_r.selectbox("Firm", busiest, label_visibility="collapsed")
+                dh_l.markdown(f"#### Desk map · {html.escape(firm)}")
+                dh_l.markdown('<p class="sub">Who joined, left or moved, by desk</p>', unsafe_allow_html=True)
+                colors = {"joined": NAVY, "left": ORANGE, "retired": ORANGE, "promoted / internal": "#8FA6C2"}
+                cards = []
+                for desk, group in flows[flows["firm"] == firm].groupby("desk_or_team", sort=False):
+                    counts = group["direction"].value_counts()
+                    summary = " · ".join(f"{n} {d.split(' /')[0]}" for d, n in counts.items())
+                    people = "".join(
+                        f'<div class="p"><i style="background:{colors.get(r.direction, MUTED)}"></i>'
+                        f'{html.escape(r.full_name)}<em>{html.escape(("from " if r.direction == "joined" else "to ") + r.other_firm) if isinstance(r.other_firm, str) else html.escape(r.direction)}</em></div>'
+                        for r in group.itertuples())
+                    cards.append(f'<div class="desk"><div class="h">{html.escape(desk)}<span>{summary}</span></div>{people}</div>')
+                st.markdown(f'<div class="desks">{"".join(cards)}</div>'
+                            f'<div class="legend"><span><i style="background:{NAVY}"></i>Joined</span>'
+                            f'<span><i style="background:{ORANGE}"></i>Left / retired</span>'
+                            '<span><i style="background:#8FA6C2"></i>Promoted / internal</span></div>',
+                            unsafe_allow_html=True)
     else:
-        st.info("Nothing approved yet. Approve people in **① Review new moves** and they'll show up here.")
+        st.info("Nothing approved in this period yet. Approve people in **Review** and they'll show up here.")
 
-    st.subheader("How accurate is the AI?")
+    st.write("")
     qm = database.review_metrics(conn)
-    if not qm["reviewed"]:
-        st.caption("This fills in as you approve and reject people in the review list.")
-    else:
-        a, b, c, d = st.columns(4)
-        a.metric("Approved", pct(qm["precision"]), help="Share of the AI's suggestions people approved")
-        b.metric("Approved without changes", pct(qm["saved_without_any_edit"]))
-        c.metric("⚠️ rows rejected", pct(qm["flagged"]["discard_rate"]),
-                 help=f"Of {qm['flagged']['count']} rows marked ⚠️")
-        d.metric("Other rows rejected", pct(qm["unflagged"]["discard_rate"]),
-                 help=f"Of {qm['unflagged']['count']} rows without ⚠️")
-        rates = {f: v for f, v in qm["field_correction_rate"].items() if v is not None}
-        st.caption("How often people had to fix each field before approving:")
-        st.bar_chart(pd.Series(rates, name="correction rate"), color="#1F3A5F", horizontal=True)
-        st.caption(f"Based on {qm['saved']} approved and {qm['discarded']} rejected. "
-                   "People the AI missed entirely aren't counted here; see 'Double-check what was skipped'.")
+    with st.container(key="card_quality"):
+        st.markdown("#### How accurate is the AI?")
+        if not qm["reviewed"]:
+            st.markdown('<p class="sub">This fills in as you approve and reject people in Review.</p>',
+                        unsafe_allow_html=True)
+        else:
+            ai = database.ai_check_stats(conn)
+            st.markdown(f'<p class="sub">From {qm["reviewed"]} people you approved or rejected · instructions '
+                        f'v{PROMPT_VERSION}</p>', unsafe_allow_html=True)
 
+            def meter(label, value, color=NAVY):
+                width = 0 if value is None else value * 100
+                return (f'<div class="meter"><div class="row"><span>{label}</span><b>{pct(value)}</b></div>'
+                        f'<div class="t"><i style="width:{width:.0f}%;background:{color}"></i></div></div>')
+            m = st.columns(4)
+            m[0].markdown(meter("Approved", qm["precision"]), unsafe_allow_html=True)
+            m[1].markdown(meter("Approved without changes", qm["saved_without_any_edit"]), unsafe_allow_html=True)
+            m[2].markdown(meter("Flagged rows rejected", qm["flagged"]["discard_rate"], ORANGE), unsafe_allow_html=True)
+            m[3].markdown(meter("AI agrees with you on skips", ai["agreement_rate"]), unsafe_allow_html=True)
+            rates = {f: v for f, v in qm["field_correction_rate"].items() if v is not None}
+            with st.expander("Which fields people fix most"):
+                st.bar_chart(pd.Series(rates, name="correction rate"), color=NAVY, horizontal=True)
+                st.caption("People the AI missed entirely aren't counted here; see 'Double-check what was skipped'.")
+
+    st.write("")
+    if len(all_data):
+        with st.expander(f"All approved moves ({len(all_data)})"):
+            view_df = all_data.assign(movement_type=all_data["movement_type"].map(TYPE_LABELS).fillna(all_data["movement_type"]))
+            st.dataframe(
+                view_df[["full_name", "movement_type", "previous_firm", "previous_title", "new_firm", "new_title",
+                         "desk_or_team", "effective_date", "location", "publication_date", "evidence", "source_url"]],
+                width="stretch", hide_index=True, placeholder="",
+                height=min(35 * (len(view_df) + 1) + 3, 520),
+                column_config={
+                    "full_name": "Name", "movement_type": "What happened", "previous_firm": "Moved from",
+                    "previous_title": "Previous title", "new_firm": "Moved to", "new_title": "New title",
+                    "desk_or_team": "Desk / team", "effective_date": "When", "location": "Location",
+                    "publication_date": "Published",
+                    "evidence": st.column_config.TextColumn("Article quote", width="large"),
+                    "source_url": st.column_config.LinkColumn("Source", display_text="open ↗")})
+    data = all_data
     mistakes = exporter.mistakes_table(conn)
     with st.expander(f"Filter mistakes reported by reviewers ({len(mistakes)}) · for engineers"):
         st.caption("Every article or headline someone marked **Restore** / **Missed** under 'Double-check what was "
