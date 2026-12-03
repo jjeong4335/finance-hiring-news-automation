@@ -26,6 +26,10 @@ class PersonMove(BaseModel):
     new_firm: Optional[str] = Field(None, description="Firm they joined or stay at, or null")
     new_title: Optional[str] = Field(None, description="Title after the move, or null")
     desk_or_team: Optional[str] = Field(None, description="Desk, team, business line or practice, or null")
+    is_financial_services: Optional[bool] = Field(
+        None, description="True if the firm the person joins or leaves is a financial-services firm "
+                          "(bank, asset/wealth manager, hedge fund, private equity, broker, insurer); "
+                          "False for other industries; null if unclear")
     movement_type: MovementType
     location: Optional[str] = Field(None, description="City or region if stated, or null")
     evidence: str = Field(description="Short exact quote from the article that supports this move")

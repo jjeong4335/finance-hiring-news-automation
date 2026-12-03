@@ -12,7 +12,7 @@ Executive-search research teams read newsletters and press releases every day an
 |---|---|
 | 0. Collect | `ingest.py` reads public press-release RSS feeds, keeps headlines that look like **people moves at financial-services firms** (earnings releases, healthcare and advice content excluded), skips the same release seen in another feed, fetches the article text (robots.txt respected, rate-limited) and stores it in a local inbox |
 | 1. Extract | The LLM returns every move in a fixed schema (name, firms, titles, desk/team, move type, location, evidence quote). Pydantic validates the output |
-| 2. Verify | Code checks that each evidence quote actually appears in the article. Rumored, interim, ambiguous or unsupported moves are flagged for review |
+| 2. Verify | The LLM also says whether each firm is financial services (stage 2 of the filter). Code checks that each evidence quote actually appears in the article. Rumored, interim, ambiguous or unsupported moves are flagged for review |
 | 3. Approve | **Review Queue**: all extracted moves from all articles in one table. Verified rows are pre-checked, flagged rows are not. Edit, tick, and save everything in one click. Nothing is saved without approval |
 | 4. Use | SQLite database with firm-name normalization, hiring by firm, a desk & team map per firm, candidate bio drafts, Excel export |
 | 5. Measure | `evaluate.py` scores extraction against hand-labeled ground truth |
@@ -161,8 +161,17 @@ Reports name recall, extra (unsupported) moves, and per-field accuracy (previous
 
 **Results:** _to be filled in from an actual run (provider, model, sample size, accuracy, failures)._
 
+## Two-stage filter (cheap first, precise second)
+1. **Rules** (`ingest.py`, free): keep headlines with a people-move word and, for general newswires, a financial-services signal. Drop earnings releases, healthcare and advice pieces. This stage favors recall: it's better to let a few extra articles through than to miss real moves.
+2. **LLM** (`extractor.py`, paid per call): for each move, decides whether the firm is financial services. Articles where every move is outside finance never reach the Review Queue. Mixed articles keep the non-finance rows unticked and flagged.
+3. **People** review only the flagged rows.
+
+`python ingest.py --check` shows, per feed, which headlines were kept and which were narrowly rejected and why, so the rules can be tuned against real data.
+
 ## Data and sources
 - Feeds are listed in `feeds.json`. Add any public RSS/Atom feed. Run `python ingest.py --check` after editing.
+- Set `"finance_only": true` for finance trade press (e.g. Hedgeweek), where every story is already about the industry. The keyword finance check is then skipped and only the people-move check applies.
+- Current sources: Hedgeweek (hedge funds), Hunt Scanlon Media (executive search industry), CIO / ai-cio.com (institutional investors), and PR Newswire personnel and financial-services releases. The GlobeNewswire URL is disabled because it returned earnings releases.
 - Collection respects robots.txt, waits between requests, and doesn't go around paywalls or logins.
 - Article text is stored only in the local database (`data/talent.db`, not committed).
 - `data/articles.json` holds optional hand-picked sources for hard test cases. Entries with empty `text` are skipped.

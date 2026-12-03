@@ -273,3 +273,40 @@ def test_check_feeds_prints_keep_and_skip(capsys):
     out = capsys.readouterr().out
     assert "1 kept" in out and "KEEP  FIXTURE Sample Capital" in out
     assert "SKIP  [excluded (earnings / healthcare / advice)] FIXTURE Test Pharma" in out
+
+
+# ----- finance trade press feeds + LLM finance check (stage 2) -----
+def test_trade_press_skips_finance_keyword_check():
+    title = "Fasanara hires senior quant ODD specialist"  # real Hedgeweek headline
+    assert ingest.filter_reason(title) == "people move, but no finance signal"
+    assert ingest.filter_reason(title, require_finance=False) == "match"
+    assert ingest.needs_finance_check({"finance_only": True}) is False
+    assert ingest.needs_finance_check({}) is True
+
+
+def _analyze_with(tmp_path, flags):
+    conn = database.connect(str(tmp_path / "f.db"))
+    database.add_article(conn, "https://example.com/x", "FIXTURE", "F", None, "FIXTURE text")
+
+    def fake_extract(text):
+        moves = [PersonMove(full_name=f"Person {i}", movement_type="new_hire", evidence="FIXTURE text",
+                            is_financial_services=flag) for i, flag in enumerate(flags)]
+        return SimpleNamespace(moves=moves, model="fake", seconds=0.1, input_tokens=1, output_tokens=1)
+
+    stats = ingest.run_analyze(conn, extractor=fake_extract, delay=0)
+    return conn, stats
+
+
+def test_llm_marks_non_finance_article(tmp_path):
+    conn, stats = _analyze_with(tmp_path, [False])  # e.g. a PE-owned software company
+    assert stats["not_finance"] == 1
+    assert database.pending_moves(conn) == []
+
+
+def test_mixed_article_flags_non_finance_rows(tmp_path):
+    conn, stats = _analyze_with(tmp_path, [True, False, None])
+    assert stats["extracted"] == 1
+    rows = {r["full_name"]: r for r in database.pending_moves(conn)}
+    assert rows["Person 0"]["needs_review"] is False
+    assert rows["Person 1"]["needs_review"] is True and "financial services" in rows["Person 1"]["review_reason"]
+    assert rows["Person 2"]["needs_review"] is False  # unclear is kept, not punished

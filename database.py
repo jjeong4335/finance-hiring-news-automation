@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS articles (
     publication_date TEXT,
     text             TEXT NOT NULL,
     fetched_at       TEXT NOT NULL,
-    status           TEXT NOT NULL DEFAULT 'new',  -- new | extracted | reviewed | no_moves | skipped | duplicate | filtered_out | error
+    status           TEXT NOT NULL DEFAULT 'new',  -- new | extracted | reviewed | no_moves | not_finance | skipped | duplicate | filtered_out | error
     extraction_json  TEXT,                          -- AI result waiting for human review
     error            TEXT
 )

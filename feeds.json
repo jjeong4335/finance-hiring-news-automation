@@ -1,20 +1,44 @@
 [
   {
+    "name": "Hedgeweek",
+    "url": "https://www.hedgeweek.com/feed/",
+    "finance_only": true,
+    "note": "Hedge fund trade press; people moves mixed with performance and fund news",
+    "enabled": true
+  },
+  {
+    "name": "Hunt Scanlon Media",
+    "url": "https://huntscanlon.com/feed/",
+    "finance_only": false,
+    "note": "Executive search industry news; finance check keeps only financial-services moves",
+    "enabled": true
+  },
+  {
+    "name": "CIO (ai-cio.com)",
+    "url": "https://www.ai-cio.com/feed/",
+    "finance_only": true,
+    "note": "Institutional investors / pension CIOs; occasional appointments",
+    "enabled": true
+  },
+  {
     "name": "PR Newswire - Personnel Announcements",
     "url": "https://www.prnewswire.com/rss/general-business-latest-news/personnel-announcements-list.rss",
-    "note": "URL pattern not yet verified; run: python ingest.py --check",
+    "finance_only": false,
+    "note": "All industries; finance check required",
     "enabled": true
   },
   {
     "name": "PR Newswire - Banking & Financial Services",
     "url": "https://www.prnewswire.com/rss/financial-services-latest-news/banking-financial-services-list.rss",
-    "note": "URL pattern not yet verified; run: python ingest.py --check",
+    "finance_only": false,
+    "note": "Finance releases, mostly not people moves",
     "enabled": true
   },
   {
     "name": "GlobeNewswire - Management Changes",
     "url": "https://www.globenewswire.com/RssFeed/subjectcode/13-Management%20Changes/feedTitle/GlobeNewswire%20-%20Management%20Changes",
-    "note": "URL pattern not yet verified; run: python ingest.py --check",
-    "enabled": true
+    "finance_only": false,
+    "note": "Disabled: this URL returned earnings releases, not management changes",
+    "enabled": false
   }
 ]

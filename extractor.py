@@ -35,6 +35,10 @@ Rules:
   retirement, other.
 - desk_or_team is the desk, team, business line or practice the person works in
   (e.g. "Credit Trading", "UK Wealth Management"), only if stated.
+- is_financial_services: true if the firm is a bank, asset or wealth manager, hedge
+  fund, private equity or credit firm, broker, exchange or insurer; false for any
+  other industry (a software company owned by a private equity firm is false);
+  null if unclear.
 - evidence must be a short phrase copied word for word from the article.
 - Set needs_review to true and explain in review_reason when the move is
   rumored, planned but unconfirmed, interim, ambiguous, or contradictory.

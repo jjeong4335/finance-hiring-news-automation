@@ -67,20 +67,25 @@ _robots_cache: dict[str, RobotFileParser] = {}
 
 
 # ---------- small, testable pieces ----------
-def filter_reason(title: str, summary: str = "") -> str:
-    """Why an item passes or fails the cheap pre-filter (used by --check to tune recall)."""
+def filter_reason(title: str, summary: str = "", require_finance: bool = True) -> str:
+    """Why an item passes or fails the cheap pre-filter (used by --check to tune recall).
+    require_finance=False for finance trade press, where every story is already about the industry."""
     text = f"{title} {summary}"
     if EXCLUDE_PATTERN.search(title):
         return "excluded (earnings / healthcare / advice)"
     if not MOVE_PATTERN.search(text):
         return "no people-move word"
-    if not (FINANCE_PATTERN.search(text) or FIRM_NAME_PATTERN.search(text)):
+    if require_finance and not (FINANCE_PATTERN.search(text) or FIRM_NAME_PATTERN.search(text)):
         return "people move, but no finance signal"
     return "match"
 
 
-def is_people_move(title: str, summary: str = "") -> bool:
-    return filter_reason(title, summary) == "match"
+def is_people_move(title: str, summary: str = "", require_finance: bool = True) -> bool:
+    return filter_reason(title, summary, require_finance) == "match"
+
+
+def needs_finance_check(feed: dict) -> bool:
+    return not feed.get("finance_only", False)
 
 
 def canonical_url(url: str) -> str:
@@ -192,7 +197,7 @@ def check_feeds(feeds, fetcher=fetch, show=12) -> None:
         except Exception as e:  # report and keep going
             print(f"FAIL  {feed['name']}: {e}\n")
             continue
-        reasons = [(filter_reason(i["title"], i["summary"]), i["title"]) for i in items]
+        reasons = [(filter_reason(i["title"], i["summary"], needs_finance_check(feed)), i["title"]) for i in items]
         kept = [t for r, t in reasons if r == "match"]
         near = [(r, t) for r, t in reasons if r not in ("match", "no people-move word")]
         print(f"OK    {feed['name']}: {len(items)} items, {len(kept)} kept, {len(near)} near misses")
@@ -217,7 +222,7 @@ def run_ingest(conn, feeds, limit=20, fetcher=fetch, robots=allowed_by_robots, d
         for item in items:
             if stats["saved"] >= limit:
                 return stats
-            if not item["link"] or not is_people_move(item["title"], item["summary"]):
+            if not item["link"] or not is_people_move(item["title"], item["summary"], needs_finance_check(feed)):
                 continue
             stats["matched"] += 1
             item["link"] = canonical_url(item["link"])
@@ -249,7 +254,7 @@ def run_analyze(conn, limit=20, extractor=None, delay=4) -> dict:
         from extractor import extract_moves as extractor
     from extractor import ExtractionError
 
-    stats = {"extracted": 0, "no_moves": 0, "errors": 0}
+    stats = {"extracted": 0, "no_moves": 0, "not_finance": 0, "errors": 0}
     for art in database.list_articles(conn, statuses=("new",))[:limit]:
         try:
             out = extractor(art["text"])
@@ -260,10 +265,21 @@ def run_analyze(conn, limit=20, extractor=None, delay=4) -> dict:
                 "input_tokens": out.input_tokens,
                 "output_tokens": out.output_tokens,
             }
-            # articles with no people moves never reach the review queue
-            status = "extracted" if out.moves else "no_moves"
+            # stage 2 of the filter: the LLM says whether each firm is financial services
+            finance_flags = [m.is_financial_services for m in out.moves]
+            if not out.moves:
+                status = "no_moves"
+            elif all(flag is False for flag in finance_flags):
+                status = "not_finance"
+            else:
+                status = "extracted"
+                for move in payload["moves"]:
+                    if move.get("is_financial_services") is False:
+                        move["needs_review"] = True
+                        note = "Firm may not be financial services"
+                        move["review_reason"] = f"{move['review_reason']}; {note}" if move.get("review_reason") else note
             database.set_article_result(conn, art["id"], status, json.dumps(payload))
-            stats["extracted" if out.moves else "no_moves"] += 1
+            stats[status] += 1
             print(f"Extracted {len(out.moves)} move(s): {art['title'][:80]}")
         except ExtractionError as e:
             database.set_article_result(conn, art["id"], "error", error=str(e))
@@ -273,7 +289,7 @@ def run_analyze(conn, limit=20, extractor=None, delay=4) -> dict:
     return stats
 
 
-def cleanup(conn) -> dict:
+def cleanup(conn, feeds=None) -> dict:
     """One-off tidy-up of articles collected before the stricter filter and dedupe:
     mark repeated titles as duplicates and non-finance articles as filtered out."""
     stats = {"duplicates": 0, "filtered_out": 0}
@@ -286,7 +302,9 @@ def cleanup(conn) -> dict:
             stats["duplicates"] += 1
             continue
         seen.add(key)
-        if art["status"] in open_statuses and not is_people_move(art["title"], art["text"][:600]):
+        feed = next((f for f in (feeds or []) if f["name"] == art["source_name"]), {})
+        if art["status"] in open_statuses and not is_people_move(art["title"], art["text"][:600],
+                                                                  needs_finance_check(feed)):
             database.set_article_status(conn, art["id"], "filtered_out")
             stats["filtered_out"] += 1
     return stats
@@ -345,7 +363,7 @@ def main():
     Path("data").mkdir(exist_ok=True)
     conn = database.connect()
     if args.cleanup:
-        print(cleanup(conn))
+        print(cleanup(conn, feeds))
         return
     if args.watch:
         print(f"Watching {len(feeds)} feed(s) every {max(args.interval, MIN_INTERVAL_MINUTES)} min. Ctrl+C to stop.")
