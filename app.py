@@ -69,7 +69,7 @@ def article_choices() -> list[dict]:
     """Automatically collected inbox articles first, then hand-added samples."""
     choices = []
     for a in database.list_articles(conn):
-        tag = "AI done" if a["status"] == "extracted" else a["status"]
+        tag = {"extracted": "AI done", "missed": "restored · add moves by hand"}.get(a["status"], a["status"])
         choices.append({"label": f"[Inbox · {tag}] {a['title'] or a['url']}"[:120], "inbox_id": a["id"],
                         "text": a["text"], "source_name": a["source_name"], "source_url": a["url"],
                         "publication_date": a["publication_date"] or "", "extraction_json": a["extraction_json"],
@@ -153,6 +153,34 @@ if live:
             n = database.discard_queue_rows(conn, unchecked)
             st.session_state["queue_msg"] = f"Discarded {n} row(s)."
             st.rerun()
+
+# ---------- Spot-check what the filters rejected ----------
+if live:
+    rejected = database.list_rejections(conn)
+    with st.expander(f"Filtered out — spot-check ({len(rejected)} unchecked)"):
+        st.caption("Articles the AI or the rules removed. Open a few, then mark each one: "
+                   "**Correct** if there was no relevant people move, **Restore** if the filter was wrong. "
+                   "Restored articles with AI results go to the Review Queue; the rest open in the "
+                   "Single Article Analyzer for a manual pass.")
+        stats = database.audit_stats(conn)
+        cols = st.columns(len(stats))
+        for col, (stage, counts) in zip(cols, stats.items()):
+            miss = f"{counts['restored']}/{counts['checked']} wrong" if counts["checked"] else "not checked yet"
+            col.metric(database.REJECTION_LABELS[stage].split(" (")[0], miss)
+        for art in rejected[:30]:
+            c1, c2, c3 = st.columns([7, 1, 1])
+            names = ", ".join(m.get("full_name", "?") for m in json.loads(art["extraction_json"] or "{}").get("moves", []))
+            c1.markdown(f"[{art['title'] or art['url']}]({art['url']})  \n"
+                        f":gray[{database.REJECTION_LABELS[art['status']]}"
+                        f"{' · AI found: ' + names if names else ''}]")
+            if c2.button("Correct", key=f"ok_{art['id']}"):
+                database.confirm_rejection(conn, art["id"])
+                st.rerun()
+            if c3.button("Restore", key=f"rs_{art['id']}"):
+                st.session_state["queue_msg"] = f"Restored to {database.restore_article(conn, art['id'])}."
+                st.rerun()
+        if len(rejected) > 30:
+            st.caption(f"Showing 30 of {len(rejected)}. Checking a sample is enough to estimate the miss rate.")
 
 # ---------- Single article ----------
 st.header("Single Article Analyzer")

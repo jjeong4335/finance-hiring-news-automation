@@ -53,9 +53,10 @@ CREATE TABLE IF NOT EXISTS articles (
     publication_date TEXT,
     text             TEXT NOT NULL,
     fetched_at       TEXT NOT NULL,
-    status           TEXT NOT NULL DEFAULT 'new',  -- new | extracted | reviewed | no_moves | not_finance | skipped | duplicate | filtered_out | error
+    status           TEXT NOT NULL DEFAULT 'new',  -- new | extracted | reviewed | missed | no_moves | not_finance | skipped | duplicate | filtered_out | error
     extraction_json  TEXT,                          -- AI result waiting for human review
-    error            TEXT
+    error            TEXT,
+    audit            TEXT                           -- human spot-check of a rejection, e.g. 'confirmed:no_moves', 'restored:not_finance'
 )
 """
 
@@ -68,6 +69,8 @@ def connect(path: str = DB_PATH) -> sqlite3.Connection:
     columns = [row[1] for row in conn.execute("PRAGMA table_info(moves)")]
     if "desk_or_team" not in columns:
         conn.execute("ALTER TABLE moves ADD COLUMN desk_or_team TEXT")
+    if "audit" not in [row[1] for row in conn.execute("PRAGMA table_info(articles)")]:
+        conn.execute("ALTER TABLE articles ADD COLUMN audit TEXT")
     return conn
 
 
@@ -101,7 +104,7 @@ def title_exists(conn, key: str) -> bool:
     return any(title_key(title) == key for (title,) in conn.execute("SELECT title FROM articles"))
 
 
-def list_articles(conn, statuses=("new", "extracted", "error")) -> list[dict]:
+def list_articles(conn, statuses=("new", "extracted", "missed", "error")) -> list[dict]:
     marks = ",".join("?" for _ in statuses)
     cur = conn.execute(
         f"SELECT * FROM articles WHERE status IN ({marks}) ORDER BY id DESC", tuple(statuses)
@@ -246,3 +249,55 @@ def discard_queue_rows(conn, rows: list[dict]) -> int:
     for article_id, group in _group_by_article(rows).items():
         _remove_from_queue(conn, article_id, {int(r["move_idx"]) for r in group})
     return len(rows)
+
+
+# ---------- spot-checking what the filters rejected ----------
+REJECTION_STATUSES = ("no_moves", "not_finance", "filtered_out")
+REJECTION_LABELS = {
+    "no_moves": "AI found no people move",
+    "not_finance": "AI judged the firm not financial services",
+    "filtered_out": "Rule filter (headline / finance keywords)",
+}
+
+
+def list_rejections(conn, unchecked_only=True) -> list[dict]:
+    rows = list_articles(conn, statuses=REJECTION_STATUSES)
+    return [r for r in rows if not (unchecked_only and r.get("audit"))]
+
+
+def confirm_rejection(conn, article_id: int):
+    """A person agrees the article had no relevant people move."""
+    with conn:
+        conn.execute("UPDATE articles SET audit = 'confirmed:' || status WHERE id = ?", (article_id,))
+
+
+def restore_article(conn, article_id: int) -> str:
+    """A person says the filter was wrong. Returns where the article went."""
+    art = conn.execute("SELECT status, extraction_json FROM articles WHERE id = ?", (article_id,)).fetchone()
+    status, raw = art
+    payload = json.loads(raw or "{}")
+    moves = payload.get("moves", [])
+    if status == "not_finance" and moves:
+        # the AI did extract moves; send them to the Review Queue, flagged
+        for m in moves:
+            m["needs_review"] = True
+            m["review_reason"] = "Restored by reviewer (AI said not financial services)"
+        new_status, place = "extracted", "Review Queue"
+    else:
+        # nothing usable was extracted; open it in the single-article analyzer for a manual pass
+        new_status, place = "missed", "Single Article Analyzer"
+    with conn:
+        conn.execute("UPDATE articles SET status = ?, extraction_json = ?, audit = ? WHERE id = ?",
+                     (new_status, json.dumps(payload) if moves else raw, f"restored:{status}", article_id))
+    return place
+
+
+def audit_stats(conn) -> dict:
+    """Per filter stage: how many rejections people checked, and how many were wrong (restored)."""
+    stats = {stage: {"checked": 0, "restored": 0} for stage in REJECTION_STATUSES}
+    for (audit,) in conn.execute("SELECT audit FROM articles WHERE audit IS NOT NULL"):
+        decision, _, stage = audit.partition(":")
+        if stage in stats:
+            stats[stage]["checked"] += 1
+            stats[stage]["restored"] += decision == "restored"
+    return stats

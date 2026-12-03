@@ -382,3 +382,61 @@ def test_blocked_article_page_falls_back_to_feed_summary(tmp_path):
     assert stats["saved"] == 1
     text = database.list_articles(conn)[0]["text"]
     assert text.startswith("FIXTURE Sample Capital Appoints") and "asset management firm" in text
+
+
+# ----- spot-checking rejections -----
+def _rejected_db(tmp_path):
+    conn = database.connect(str(tmp_path / "a.db"))
+    for i, status in enumerate(["no_moves", "not_finance", "filtered_out"], 1):
+        database.add_article(conn, f"https://example.com/{i}", f"FIXTURE {status}", "F", None, "t")
+        moves = {"moves": [_move("Kept Person")]} if status == "not_finance" else {"moves": []}
+        database.set_article_result(conn, i, status, json.dumps(moves))
+    return conn
+
+
+def test_rejections_listed_until_checked(tmp_path):
+    conn = _rejected_db(tmp_path)
+    assert len(database.list_rejections(conn)) == 3
+    database.confirm_rejection(conn, 1)
+    assert [r["status"] for r in database.list_rejections(conn)] == ["filtered_out", "not_finance"]
+
+
+def test_restore_not_finance_goes_to_queue_flagged(tmp_path):
+    conn = _rejected_db(tmp_path)
+    assert database.restore_article(conn, 2) == "Review Queue"
+    row = database.pending_moves(conn)[0]
+    assert row["full_name"] == "Kept Person" and row["needs_review"] is True
+    assert "Restored by reviewer" in row["review_reason"]
+
+
+def test_restore_without_moves_opens_for_manual_pass(tmp_path):
+    conn = _rejected_db(tmp_path)
+    assert database.restore_article(conn, 1) == "Single Article Analyzer"
+    assert [a["status"] for a in database.list_articles(conn)] == ["missed"]
+
+
+def test_audit_stats_measure_each_stage(tmp_path):
+    conn = _rejected_db(tmp_path)
+    database.confirm_rejection(conn, 1)      # AI was right
+    database.restore_article(conn, 2)        # AI was wrong
+    database.restore_article(conn, 3)        # rules were wrong
+    assert database.audit_stats(conn) == {
+        "no_moves": {"checked": 1, "restored": 0},
+        "not_finance": {"checked": 1, "restored": 1},
+        "filtered_out": {"checked": 1, "restored": 1},
+    }
+
+
+def test_old_articles_table_gets_audit_column(tmp_path):
+    import sqlite3
+    path = str(tmp_path / "old.db")
+    old = sqlite3.connect(path)
+    old.execute("CREATE TABLE articles (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL UNIQUE, title TEXT, "
+                "source_name TEXT, publication_date TEXT, text TEXT NOT NULL, fetched_at TEXT NOT NULL, "
+                "status TEXT NOT NULL DEFAULT 'new', extraction_json TEXT, error TEXT)")
+    old.commit(); old.close()
+    conn = database.connect(path)
+    database.add_article(conn, "https://example.com/o", "FIXTURE", "F", None, "t")
+    database.set_article_result(conn, 1, "no_moves", "{}")
+    database.confirm_rejection(conn, 1)
+    assert database.audit_stats(conn)["no_moves"] == {"checked": 1, "restored": 0}
