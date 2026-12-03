@@ -45,3 +45,14 @@ class ExtractionResult(BaseModel):
     """The AI returns a list because one article can mention 0, 1 or many moves."""
 
     moves: list[PersonMove]
+
+
+class HeadlineCheck(BaseModel):
+    index: int = Field(description="Number of the headline in the list")
+    is_finance_people_move: bool = Field(
+        description="True if the headline (and summary) reports a person changing jobs at a financial-services firm")
+    reason: str = Field(description="A few words explaining the decision")
+
+
+class HeadlineChecks(BaseModel):
+    results: list[HeadlineCheck]

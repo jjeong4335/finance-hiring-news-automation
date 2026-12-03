@@ -232,7 +232,7 @@ def _process_items(conn, feed, items, stats, limit, fetcher, robots, delay) -> b
         if reason != "match":
             # remember the headline (not the article) so people can sample-check what the rules drop
             database.log_rejected_headline(conn, canonical_url(item["link"]), feed["name"],
-                                           item["title"], item["published"], reason)
+                                           item["title"], item["published"], reason, item.get("summary"))
             continue
         stats["matched"] += 1
         item["link"] = canonical_url(item["link"])
@@ -418,6 +418,51 @@ def annotate_mistakes(rows: list[dict], feeds=None) -> list[dict]:
     return rows
 
 
+REVIEWER_HINT = "A reviewer believes this article reports at least one person changing jobs at a financial-services firm."
+AI_CHECK_HINT = "An automated check of the headline suggests this article reports a person changing jobs at a financial-services firm."
+
+
+def reanalyze_with_hint(conn, article_id: int, hint: str, note: str, extractor=None) -> dict:
+    """Run extraction on one article right away, with a note that a move is expected.
+    Every result is flagged so a person confirms it. Returns {"moves": n} or {"error": "..."}."""
+    if extractor is None:
+        from extractor import extract_moves as extractor
+    from extractor import ExtractionError
+    art = conn.execute("SELECT text FROM articles WHERE id = ?", (article_id,)).fetchone()
+    try:
+        out = extractor(art[0], hint=hint)
+    except ExtractionError as e:
+        database.set_article_result(conn, article_id, "missed", error=str(e))  # leaves it for a manual pass
+        return {"error": str(e)}
+    moves = [m.model_dump() for m in out.moves]
+    for m in moves:
+        m["needs_review"] = True
+        m["review_reason"] = f"{m['review_reason']}; {note}" if m.get("review_reason") else note
+    payload = {"moves": moves, "model": out.model, "seconds": out.seconds,
+               "input_tokens": out.input_tokens, "output_tokens": out.output_tokens}
+    database.set_article_result(conn, article_id, "extracted" if moves else "missed", json.dumps(payload))
+    return {"moves": len(moves)}
+
+
+def ai_check_headlines(conn, rows: list[dict], checker=None, extractor=None, fetcher=fetch, robots=None) -> dict:
+    """Ask the AI about a sample of rule-skipped headlines. Its 'real move' verdicts are fetched and
+    extracted straight into the Review Queue (flagged). People's own verdicts are kept separately."""
+    if checker is None:
+        from extractor import check_headlines as checker
+    verdicts = checker([{"title": r["title"], "summary": r.get("summary")} for r in rows])
+    stats = {"checked": len(rows), "said_move": 0, "added_to_queue": 0, "moves_found": 0}
+    for row, verdict in zip(rows, verdicts):
+        database.set_ai_verdict(conn, row["id"], verdict["is_move"], verdict["reason"])
+        if verdict["is_move"]:
+            stats["said_move"] += 1
+            if restore_headline(conn, row, fetcher=fetcher, robots=robots):
+                art_id = conn.execute("SELECT id FROM articles WHERE url = ?", (row["link"],)).fetchone()[0]
+                stats["added_to_queue"] += 1
+                stats["moves_found"] += reanalyze_with_hint(
+                    conn, art_id, AI_CHECK_HINT, "Found by AI check of skipped headlines", extractor).get("moves", 0)
+    return stats
+
+
 def restore_headline(conn, row: dict, fetcher=fetch, robots=None) -> bool:
     """A person says a rejected headline was a real move: fetch it into the inbox for extraction."""
     robots = robots or allowed_by_robots
@@ -428,7 +473,7 @@ def restore_headline(conn, row: dict, fetcher=fetch, robots=None) -> bool:
         except Exception:
             text = ""
     if len(text) < 200:
-        text = row["title"]
+        text = f"{row['title']}\n\n{row.get('summary') or ''}".strip()
     return database.add_article(conn, row["link"], row["title"], row["feed"], row["published"], text)
 
 

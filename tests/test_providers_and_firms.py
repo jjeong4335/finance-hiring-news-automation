@@ -150,3 +150,30 @@ def test_same_person_with_and_without_title_is_one_record(tmp_path):
     database.save_moves(conn, [MOVE | {"full_name": "Dr Jane Example"}], source_url="u")
     assert database.save_moves(conn, [MOVE], source_url="u") == (0, 1)
     assert database.load_moves(conn)["full_name"].tolist() == ["Jane Example"]
+
+
+# ----- AI second opinion on skipped headlines; reviewer hint -----
+def test_check_headlines_batch_with_claude():
+    payload = {"results": [{"index": 1, "is_finance_people_move": True, "reason": "MD hire at financial services firm"},
+                           {"index": 2, "is_finance_people_move": False, "reason": "trading volume report"}]}
+    client = FakeClaude([tool_block(payload)])
+    out = extractor.check_headlines([{"title": "Hilco names MD", "summary": "a diversified financial services company"},
+                                     {"title": "Cboe volume for November"}], client=client, model="fake", provider="claude")
+    assert out == [{"is_move": True, "reason": "MD hire at financial services firm"},
+                   {"is_move": False, "reason": "trading volume report"}]
+    sent = client.messages.last_kwargs
+    assert sent["tool_choice"]["name"] == "record_result"
+    assert "1. Hilco names MD  (summary: a diversified financial services company)" in sent["messages"][0]["content"]
+
+
+def test_check_headlines_missing_answer_is_unknown():
+    client = FakeClaude([tool_block({"results": [{"index": 1, "is_finance_people_move": False, "reason": "x"}]})])
+    out = extractor.check_headlines([{"title": "a"}, {"title": "b"}], client=client, model="fake", provider="claude")
+    assert out[1] == {"is_move": None, "reason": "No answer from the AI"}
+
+
+def test_hint_is_sent_with_the_article():
+    client = FakeClaude([tool_block({"moves": [MOVE]})])
+    extract_moves(ARTICLE, client=client, model="fake", provider="claude", hint="A reviewer believes X.")
+    content = client.messages.last_kwargs["messages"][0]["content"]
+    assert content.startswith("<reviewer_note>A reviewer believes X.") and "<article>" in content

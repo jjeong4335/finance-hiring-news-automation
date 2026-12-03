@@ -234,6 +234,15 @@ After changing the rules or the prompt, `python ingest.py --reanalyze` re-filter
 - Firm normalization covers legal suffixes and a hand-maintained alias list, not every variant.
 - Gemini's free tier has rate limits, and free-tier prompts may be used by Google to improve its products. A production setup should use a paid or enterprise tier.
 
+## Checking what was skipped: people or the AI
+Under **Double-check what was skipped**, the random sample of rule-skipped headlines can be checked two ways:
+- **By a person**: **Correct** or **Missed**. A miss is fetched and read right away, with a note to the AI that a reviewer expects a move. Results land in the review list marked ⚠️.
+- **By the AI**: **Ask AI to check these** sends the headlines and feed summaries in one call. Headlines it judges to be real moves are fetched and extracted into the review list, marked "Found by AI check". A person still approves them.
+
+The numbers are kept apart. **Missed by the rules** uses people's verdicts only, since those are the reference. **Real moves found by the AI check** counts the AI's verdicts. **AI agrees with you** compares the two on headlines both checked. High agreement is the evidence for leaving this check to the AI, and low agreement says people should keep doing it.
+
+Restoring an article the AI said had no move works the same way: it's re-read immediately with the reviewer's note, and if the AI still finds nothing it opens under *Add an article yourself* for manual entry.
+
 ## Improvement loop: reviewers → engineers
 1. Reviewers spot-check what was skipped and mark **Restore** / **Missed** when a filter was wrong. No code needed.
 2. Each verdict is stored with the stage that removed the item and the time.

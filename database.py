@@ -124,8 +124,10 @@ def connect(path: str = DB_PATH) -> sqlite3.Connection:
         conn.execute("ALTER TABLE articles ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
     if "audit_at" not in article_columns:
         conn.execute("ALTER TABLE articles ADD COLUMN audit_at TEXT")
-    if "audit_at" not in [row[1] for row in conn.execute("PRAGMA table_info(feed_log)")]:
-        conn.execute("ALTER TABLE feed_log ADD COLUMN audit_at TEXT")
+    feed_columns = [row[1] for row in conn.execute("PRAGMA table_info(feed_log)")]
+    for column in ("audit_at", "summary", "ai_verdict", "ai_reason", "ai_checked_at"):
+        if column not in feed_columns:
+            conn.execute(f"ALTER TABLE feed_log ADD COLUMN {column} TEXT")
     return conn
 
 
@@ -481,13 +483,40 @@ def audit_stats(conn) -> dict:
 
 
 # ---------- headlines the rule filter rejected (to measure its recall) ----------
-def log_rejected_headline(conn, link, feed, title, published, reason) -> None:
-    """Keep only the headline and link (no article text). Logged once per link."""
+def log_rejected_headline(conn, link, feed, title, published, reason, summary=None) -> None:
+    """Keep only the headline, a short feed summary and the link (no article text). Logged once per link."""
     with conn:
         conn.execute(
-            "INSERT OR IGNORE INTO feed_log (link, feed, title, published, reason, seen_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (link, feed, title, published, reason, datetime.now(timezone.utc).isoformat(timespec="seconds")),
+            "INSERT OR IGNORE INTO feed_log (link, feed, title, published, reason, seen_at, summary) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (link, feed, title, published, reason, _now(), (summary or "")[:300] or None),
         )
+
+
+def get_headlines(conn, ids: list[int]) -> list[dict]:
+    if not ids:
+        return []
+    cur = conn.execute(f"SELECT * FROM feed_log WHERE id IN ({','.join('?' for _ in ids)})", tuple(ids))
+    cols = [c[0] for c in cur.description]
+    rows = {r[0]: dict(zip(cols, r)) for r in cur.fetchall()}
+    return [rows[i] for i in ids if i in rows]
+
+
+def set_ai_verdict(conn, log_id: int, is_move, reason: str) -> None:
+    verdict = None if is_move is None else ("move" if is_move else "not_move")
+    with conn:
+        conn.execute("UPDATE feed_log SET ai_verdict = ?, ai_reason = ?, ai_checked_at = ? WHERE id = ?",
+                     (verdict, reason, _now(), log_id))
+
+
+def ai_check_stats(conn) -> dict:
+    """How the AI's second opinion compares with people. People's verdicts are the reference."""
+    rows = conn.execute("SELECT ai_verdict, audit FROM feed_log WHERE ai_verdict IS NOT NULL").fetchall()
+    both = [(ai, human) for ai, human in rows if human]
+    agree = sum((ai == "move") == (human == "missed") for ai, human in both)
+    return {"ai_checked": len(rows), "ai_said_move": sum(ai == "move" for ai, _ in rows),
+            "both_checked": len(both), "agree": agree,
+            "agreement_rate": round(agree / len(both), 3) if both else None}
 
 
 def sample_rejected_headlines(conn, n=10) -> list[dict]:

@@ -330,37 +330,82 @@ with tab_review:
                 database.confirm_rejection(conn, art["id"])
                 st.rerun()
             if c3.button("Restore", key=f"rs_{art['id']}"):
-                flash(f"Restored to {database.restore_article(conn, art['id'])}.")
+                place = database.restore_article(conn, art["id"])
+                if place == "Review Queue":
+                    flash("Restored: back in the review list, marked ⚠️.")
+                elif live:
+                    import ingest
+                    with st.spinner("Reading the article again..."):
+                        res = ingest.reanalyze_with_hint(conn, art["id"], ingest.REVIEWER_HINT, "Restored by reviewer")
+                    flash(f"Restored: the AI found {res['moves']} move(s), now in the review list."
+                          if res.get("moves") else
+                          "Restored, but the AI still found no move. It's under 'Add an article yourself' "
+                          "so you can enter it by hand.")
+                else:
+                    flash("Restored. It's under 'Add an article yourself' so you can enter it by hand.")
                 st.rerun()
         if len(rejected) > 30:
             st.caption(f"Showing 30 of {len(rejected)}. Checking a sample is enough to estimate the miss rate.")
 
         st.markdown("**Headlines skipped before the AI read them** (a random sample)")
+        st.caption("Check them yourself with **Correct** / **Missed**, or let the AI check the whole sample. "
+                   "Anything judged a real move is fetched and read right away, then shown in the review list "
+                   "marked ⚠️ for you to approve.")
         rf = database.rule_filter_stats(conn)
-        if rf["checked"]:
-            st.caption(f"{rf['missed']} of {rf['checked']} checked were real finance people moves "
-                       f"({rf['miss_rate']:.0%}). Estimated missed in all {rf['rejected_total']} "
-                       f"dropped headlines: about {rf['estimated_missed']}.")
-        else:
-            st.caption(f"{rf['rejected_total']} headlines dropped so far. Check a few to estimate what the rules miss.")
+        ai = database.ai_check_stats(conn)
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Missed by the rules (your checks)",
+                  f"{rf['missed']}/{rf['checked']}" if rf["checked"] else "not checked yet",
+                  help=f"Estimated misses in all {rf['rejected_total']} skipped headlines: "
+                       f"{rf['estimated_missed'] if rf['estimated_missed'] is not None else 'n/a'}")
+        m2.metric("Real moves found by the AI check",
+                  f"{ai['ai_said_move']}/{ai['ai_checked']}" if ai["ai_checked"] else "not run yet")
+        m3.metric("AI agrees with you", pct(ai["agreement_rate"]),
+                  help=f"On {ai['both_checked']} headlines both you and the AI checked. "
+                       "High agreement means this check can be left to the AI.")
+
         if "headline_sample" not in st.session_state:
-            st.session_state["headline_sample"] = database.sample_rejected_headlines(conn, 10)
-        for hl in st.session_state["headline_sample"]:
+            st.session_state["headline_sample"] = [h["id"] for h in database.sample_rejected_headlines(conn, 10)]
+        sample = database.get_headlines(conn, st.session_state["headline_sample"])
+        sample = [h for h in sample if not h["audit"]]          # hide the ones you already judged
+        for hl in sample:
             h1, h2, h3 = st.columns([7, 1, 1])
-            h1.markdown(f"[{hl['title']}]({hl['link']})  \n:gray[{hl['feed']} · {hl['reason']}]")
+            verdict = {"move": ":green[AI: real move]", "not_move": ":gray[AI: not a move]"}.get(hl["ai_verdict"], "")
+            h1.markdown(f"[{hl['title']}]({hl['link']})  \n:gray[{hl['feed']} · {hl['reason']}]"
+                        + (f"  \n{verdict} :gray[· {hl['ai_reason']}]" if verdict else ""))
             if h2.button("Correct", key=f"hok_{hl['id']}"):
                 database.audit_rejected_headline(conn, hl["id"], "correct")
-                st.session_state["headline_sample"].remove(hl)
                 st.rerun()
-            if h3.button("Missed", key=f"hmiss_{hl['id']}", help="A real finance people move: fetch it for extraction"):
+            if h3.button("Missed", key=f"hmiss_{hl['id']}", help="A real finance people move: fetch and read it"):
                 import ingest
                 database.audit_rejected_headline(conn, hl["id"], "missed")
-                ingest.restore_headline(conn, hl)
-                st.session_state["headline_sample"].remove(hl)
-                flash("Added to the inbox. Click Fetch & analyze to extract it.")
+                already = database.article_exists(conn, hl["link"])  # the AI check may have fetched it already
+                if not already and ingest.restore_headline(conn, hl) and live:
+                    art_id = conn.execute("SELECT id FROM articles WHERE url = ?", (hl["link"],)).fetchone()[0]
+                    with st.spinner("Reading the article..."):
+                        res = ingest.reanalyze_with_hint(conn, art_id, ingest.REVIEWER_HINT, "Restored by reviewer")
+                    flash(f"The AI found {res['moves']} move(s); they're in the review list."
+                          if res.get("moves") else "Saved. The AI found no move; add it by hand under "
+                                                   "'Add an article yourself'.")
+                else:
+                    flash("Marked as missed. It's already in the review list." if already else "Marked as missed.")
                 st.rerun()
-        if st.button("New sample"):
-            st.session_state["headline_sample"] = database.sample_rejected_headlines(conn, 10)
+        b1, b2, _ = st.columns([1.3, 1.6, 4])
+        if b1.button("New sample"):
+            st.session_state["headline_sample"] = [h["id"] for h in database.sample_rejected_headlines(conn, 10)]
+            st.rerun()
+        unchecked_by_ai = [h for h in sample if not h["ai_verdict"]]
+        if live and b2.button(f"Ask AI to check these ({len(unchecked_by_ai)})", type="primary",
+                              disabled=not unchecked_by_ai):
+            import ingest
+            from extractor import ExtractionError
+            try:
+                with st.spinner("The AI is checking the headlines..."):
+                    res = ingest.ai_check_headlines(conn, unchecked_by_ai)
+                flash(f"AI checked {res['checked']}: {res['said_move']} look like real moves"
+                      + (f", {res['moves_found']} person(s) added to the review list" if res["said_move"] else "."))
+            except ExtractionError as e:
+                flash(f"The AI check didn't run: {e}")
             st.rerun()
 
     # -- one article at a time: paste, demo, or a restored article --

@@ -838,3 +838,69 @@ def test_mistakes_csv_from_command_line(tmp_path, monkeypatch, capsys):
     evaluate.main()
     assert "1 filter mistake(s)" in capsys.readouterr().out
     assert (tmp_path / "data" / "filter_mistakes.csv").read_text().count("Demo Co taps CRO") == 1
+
+
+def _fake_extract_with(names):
+    def fake(text, hint=None):
+        fake.hints.append(hint)
+        return SimpleNamespace(moves=[PersonMove(full_name=n, movement_type="new_hire", evidence="t",
+                                                 is_financial_services=True) for n in names],
+                               model="fake", seconds=0.1, input_tokens=1, output_tokens=1)
+    fake.hints = []
+    return fake
+
+
+def test_ai_check_sends_real_moves_to_the_queue(tmp_path):
+    conn = database.connect(str(tmp_path / "ai.db"))
+    database.log_rejected_headline(conn, "https://example.com/h1", "PRN", "Demo Advisory names Jane Example MD",
+                                   None, "people move, but no finance signal", "a diversified financial services company")
+    database.log_rejected_headline(conn, "https://example.com/h2", "PRN", "Demo Exchange volume up", None, "x")
+    rows = database.get_headlines(conn, [1, 2])
+    checker = lambda items: [{"is_move": True, "reason": "MD at financial firm"}, {"is_move": False, "reason": "data"}]
+    fake = _fake_extract_with(["Jane Example"])
+    stats = ingest.ai_check_headlines(conn, rows, checker=checker, extractor=fake,
+                                      fetcher=lambda u: FIXTURE_PAGE, robots=lambda u: True)
+    assert stats == {"checked": 2, "said_move": 1, "added_to_queue": 1, "moves_found": 1}
+    queued = database.pending_moves(conn)
+    assert queued[0]["full_name"] == "Jane Example" and queued[0]["needs_review"]
+    assert "Found by AI check" in queued[0]["review_reason"]
+    assert fake.hints == [ingest.AI_CHECK_HINT]
+    # the AI's verdicts don't count as human verdicts
+    assert database.rule_filter_stats(conn)["checked"] == 0
+    assert database.ai_check_stats(conn)["ai_said_move"] == 1
+
+
+def test_agreement_between_ai_and_people(tmp_path):
+    conn = database.connect(str(tmp_path / "ag.db"))
+    for i in range(1, 5):
+        database.log_rejected_headline(conn, f"https://example.com/{i}", "F", f"h{i}", None, "x")
+    for i, ai in zip(range(1, 5), [True, False, False, True]):
+        database.set_ai_verdict(conn, i, ai, "r")
+    database.audit_rejected_headline(conn, 1, "missed")     # agree (move)
+    database.audit_rejected_headline(conn, 2, "correct")    # agree (not a move)
+    database.audit_rejected_headline(conn, 3, "missed")     # disagree: AI missed it
+    stats = database.ai_check_stats(conn)
+    assert stats == {"ai_checked": 4, "ai_said_move": 2, "both_checked": 3, "agree": 2, "agreement_rate": 0.667}
+
+
+def test_reviewer_restore_reextracts_with_hint(tmp_path):
+    conn = database.connect(str(tmp_path / "rh.db"))
+    database.add_article(conn, "https://example.com/x", "FIXTURE", "F", None, "text")
+    database.set_article_result(conn, 1, "no_moves", json.dumps({"moves": []}))
+    assert database.restore_article(conn, 1) == "Single Article Analyzer"
+    fake = _fake_extract_with(["Found Person"])
+    assert ingest.reanalyze_with_hint(conn, 1, ingest.REVIEWER_HINT, "Restored by reviewer", extractor=fake) == {"moves": 1}
+    row = database.pending_moves(conn)[0]
+    assert row["full_name"] == "Found Person" and "Restored by reviewer" in row["review_reason"]
+    assert fake.hints == [ingest.REVIEWER_HINT]
+
+
+def test_hinted_reextraction_failure_leaves_it_for_manual_pass(tmp_path):
+    from extractor import ExtractionError
+    conn = database.connect(str(tmp_path / "rf2.db"))
+    database.add_article(conn, "https://example.com/y", "FIXTURE", "F", None, "text")
+
+    def boom(text, hint=None):
+        raise ExtractionError("no API key")
+    assert "no API key" in ingest.reanalyze_with_hint(conn, 1, "h", "n", extractor=boom)["error"]
+    assert database.list_articles(conn)[0]["status"] == "missed"
