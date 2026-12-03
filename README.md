@@ -160,7 +160,7 @@ Written for researchers, not developers: plain labels, a short "How this works" 
 - **Detail panel**: why a row needs a check, the article quote, a link to the article, and editable fields. **Approve** and **Reject** apply immediately and move to the next person.
 - **Approve all without ⚠️**: one click for every row the checks found nothing wrong with.
 - **Undo** reverses your last action. **Recently approved / rejected** lists the last 20, each with Undo. Nothing is deleted, and undoing an approval keeps your edits.
-- Below: **Double-check what was skipped** (spot-check the filters) and **Paste an article yourself** (e.g. from an email newsletter, or the saved demo example).
+- Below: **Double-check what was skipped** (spot-check the filters) and **Add an article yourself**: paste a link and click **Get text** (title, source and date fill in automatically), or paste the text directly, e.g. from an email newsletter. Sites that block automated access or need a login aren't worked around; the app asks you to paste the text instead.
 
 Shortcuts use Option (⌥), so typing never triggers them. They work while a field is focused, and an approval includes what you just typed.
 

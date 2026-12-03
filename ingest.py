@@ -374,6 +374,40 @@ def run_analyze(conn, limit=20, extractor=None, delay=4) -> dict:
     return stats
 
 
+def fetch_article(url: str, fetcher=fetch, robots=None) -> dict:
+    """Get one article from a link a person pasted: text, title, source and date.
+    Respects robots.txt and never goes around logins or paywalls; returns an 'error' instead."""
+    robots = robots or allowed_by_robots
+    url = url.strip()
+    if not re.match(r"https?://", url):
+        return {"error": "Please paste a full link starting with http:// or https://"}
+    if not robots(url):
+        return {"error": "This site doesn't allow automated access. Open the article and paste its text instead."}
+    try:
+        html = fetcher(url)
+    except Exception as e:
+        return {"error": f"Couldn't open the page ({e.__class__.__name__}). It may need a login or subscription. "
+                         "Open it yourself and paste the text instead."}
+    soup = BeautifulSoup(html, "html.parser")
+
+    def meta(*names):
+        for name in names:
+            tag = soup.find("meta", attrs={"property": name}) or soup.find("meta", attrs={"name": name})
+            if tag and tag.get("content"):
+                return tag["content"].strip()
+        return None
+
+    title = meta("og:title", "twitter:title") or (soup.title.get_text(strip=True) if soup.title else "")
+    published = meta("article:published_time", "og:published_time", "date", "pubdate", "dc.date")
+    text = extract_text(html)
+    if len(text) < 200:
+        return {"error": "Couldn't find the article text on that page (it may be behind a login or paywall). "
+                         "Open it yourself and paste the text instead.", "title": title}
+    return {"url": canonical_url(url), "title": title,
+            "source_name": meta("og:site_name") or urlparse(url).netloc.removeprefix("www."),
+            "publication_date": (published or "")[:10], "text": text}
+
+
 def restore_headline(conn, row: dict, fetcher=fetch, robots=None) -> bool:
     """A person says a rejected headline was a real move: fetch it into the inbox for extraction."""
     robots = robots or allowed_by_robots

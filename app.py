@@ -364,19 +364,47 @@ with tab_review:
             st.rerun()
 
     # -- one article at a time: paste, demo, or a restored article --
-    with st.expander("Paste an article yourself (e.g. from an email newsletter)"):
+    with st.expander("Add an article yourself (paste a link or the text)"):
         if live:
             choices = article_choices()
             labels = ["Paste my own text"] + [c["label"] for c in choices]
             choice = st.selectbox("Article", labels)
             selected = None if choice == labels[0] else choices[labels.index(choice) - 1]
 
+            if selected is None:
+                u1, u2 = st.columns([5, 1], vertical_alignment="bottom")
+                link = u1.text_input("Article link", placeholder="https://...",
+                                     help="Paste a link and click Get text. Sites that need a login or "
+                                          "subscription can't be read automatically; paste the text instead.")
+                if u2.button("Get text", width="stretch", disabled=not link):
+                    import ingest
+                    with st.spinner("Opening the article..."):
+                        got = ingest.fetch_article(link)
+                    if got.get("error"):
+                        st.session_state["fetch_error"] = got["error"]
+                    else:
+                        # fill the fields below (set before they are drawn on the next run)
+                        st.session_state[f"text_{choice}"] = got["text"]
+                        st.session_state["src_name"] = got["source_name"]
+                        st.session_state["src_url"] = got["url"]
+                        st.session_state["src_date"] = got["publication_date"]
+                        st.session_state.pop("fetch_error", None)
+                        flash(f"Got the text of: {got['title'][:80]}")
+                    st.rerun()
+                if st.session_state.get("fetch_error"):
+                    st.warning(st.session_state["fetch_error"])
+
             text = st.text_area("Article text", value=selected["text"] if selected else "", height=180,
                                 key=f"text_{choice}")
             c1, c2, c3 = st.columns(3)
-            source_name = c1.text_input("Source name", value=selected["source_name"] or "" if selected else "")
-            source_url = c2.text_input("Source URL", value=selected["source_url"] or "" if selected else "")
-            pub_date = c3.text_input("Publication date", value=selected["publication_date"] or "" if selected else "")
+            if selected is None:
+                source_name = c1.text_input("Source name", key="src_name")
+                source_url = c2.text_input("Source URL", key="src_url")
+                pub_date = c3.text_input("Publication date", key="src_date")
+            else:
+                source_name = c1.text_input("Source name", value=selected["source_name"] or "")
+                source_url = c2.text_input("Source URL", value=selected["source_url"] or "")
+                pub_date = c3.text_input("Publication date", value=selected["publication_date"] or "")
             base_meta = {"article_text": text, "source_name": source_name, "source_url": source_url,
                          "publication_date": pub_date, "inbox_id": selected["inbox_id"] if selected else None}
             if selected and selected["error"]:

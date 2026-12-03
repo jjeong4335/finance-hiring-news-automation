@@ -740,3 +740,37 @@ def test_page_url():
     assert ingest.page_url("https://x.com/feed/", 1) == "https://x.com/feed/"
     assert ingest.page_url("https://x.com/feed/", 3) == "https://x.com/feed/?paged=3"
     assert ingest.page_url("https://x.com/feed/?cat=2", 2) == "https://x.com/feed/?cat=2&paged=2"
+
+
+# ----- getting one article from a pasted link -----
+ARTICLE_HTML = """<html><head><title>Ignored title</title>
+<meta property="og:title" content="FIXTURE Sample Capital hires Jane Example">
+<meta property="og:site_name" content="Fixture News">
+<meta property="article:published_time" content="2026-12-02T09:30:00+00:00"></head>
+<body><nav><p>Home | News | Contact us and other menu links here</p></nav><article>
+<p>FIXTURE: Sample Capital today announced that Jane Example has joined the firm as Head of Credit Trading.</p>
+<p>Jane Example previously spent eight years at Demo Bank, where she led the European credit desk team.</p>
+</article></body></html>"""
+
+
+def test_fetch_article_from_link():
+    got = ingest.fetch_article("https://www.fixture-news.com/a/1?utm_source=x", fetcher=lambda u: ARTICLE_HTML,
+                               robots=lambda u: True)
+    assert got["title"] == "FIXTURE Sample Capital hires Jane Example"
+    assert got["source_name"] == "Fixture News" and got["publication_date"] == "2026-12-02"
+    assert got["url"] == "https://www.fixture-news.com/a/1"
+    assert "Jane Example has joined" in got["text"] and "Contact us" not in got["text"]
+
+
+def test_fetch_article_refuses_blocked_and_paywalled():
+    blocked = ingest.fetch_article("https://example.com/a", fetcher=lambda u: ARTICLE_HTML, robots=lambda u: False)
+    assert "doesn't allow automated access" in blocked["error"]
+
+    def forbidden(u):
+        raise ConnectionError("403")
+    assert "login or subscription" in ingest.fetch_article("https://example.com/a", fetcher=forbidden,
+                                                           robots=lambda u: True)["error"]
+    teaser = "<html><body><article><p>Subscribe to read.</p></article></body></html>"
+    assert "paste the text" in ingest.fetch_article("https://example.com/a", fetcher=lambda u: teaser,
+                                                    robots=lambda u: True)["error"]
+    assert "full link" in ingest.fetch_article("example.com/a")["error"]
