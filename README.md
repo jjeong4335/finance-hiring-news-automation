@@ -144,22 +144,27 @@ python evaluate.py
 ```
 
 ## Using the app
-1. **Review Queue** (main workflow): every extracted move from every new article in one table, flagged ⚠️ rows on top with the reason. Rows whose evidence was verified are pre-checked. Fix any cell, open the source link if needed, then **Save N checked** stores them all at once. **Discard N unchecked** rejects the rest. Articles with no people moves never reach the queue.
-2. **Single Article Analyzer**: paste any text (or pick an article) and **Analyze with AI**. Useful for a live demo or a one-off newsletter. Review it below and **Approve & Save**.
-3. **Market Intelligence**: counts, hiring by firm, **Desk & team map** (pick a firm to see who joined, left or was promoted on each desk), saved records, **Export to Excel**, and a candidate bio draft built only from saved records.
+The page has a toolbar (Live / Cached demo, **Fetch & analyze**, queue counts) and two tabs.
 
-### Excel export
-One workbook for researchers who live in Excel:
-| Sheet | Contents |
+### Review tab
+- **Table**: every move waiting for review, full width. ⚠️ rows come first and are tinted yellow. The row open in the detail panel is highlighted in blue. Click any row to open it.
+- **Detail panel**: the evidence quote, a link to the article, the reason a row was flagged, and editable fields. **Save** and **Discard** apply immediately and move on to the next row.
+- **Save all N unflagged**: one click for every row whose evidence was found and nothing was flagged.
+- **Undo**: reverses the last save or discard. **Recent actions** lists the last 20 with an undo button each. Discarded rows are never deleted, and undoing a save keeps your edits.
+- **Filtered out: spot-check** and **Analyze a single article** (paste text, the cached demo, restored articles) are collapsible sections below.
+
+Keyboard shortcuts use Option (⌥) so normal typing never triggers them. They also work while the cursor is in a field, and a save includes what you just typed.
+
+| Keys | Action |
 |---|---|
-| People Moves | Every approved record, filterable, with clickable source links |
-| By Firm | Per firm: joined, left, promoted / internal, retired, net, busiest firms first |
-| Desk Map | The same counts per firm and desk/team |
-| Firm Flows | The people behind those counts. A hire from A to B shows as "joined" at B and "left" at A |
-| AI Quality | Precision and field correction rates from reviews, and filter miss rates from spot-checks |
-| About | Generation time, coverage note, how records were produced |
+| ⌥S | Save the open row |
+| ⌥D | Discard the open row |
+| ⌥J / ⌥K | Next / previous row |
+| ⌥N | Next ⚠️ row |
+| ⌥Z | Undo |
 
-A person's desk is only known for the role the article announces, so the firm they left is shown as "(desk not stated)" unless the article is about the departure itself.
+### Analysis tab
+Counts, hiring by firm, the **Desk & team map** (pick a firm), saved records, **Export to Excel**, AI quality from reviews, and candidate bio drafts built only from saved records.
 
 ### Cached demo mode
 After a good live run, click **Save as demo cache**. Then **Cached demo (no live API call)** in the sidebar replays that real result, clearly labeled. Use it if the network or API fails during a presentation.

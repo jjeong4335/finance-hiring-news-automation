@@ -606,3 +606,52 @@ def test_new_fields_reach_both_providers():
     cla = extractor._inline_refs(ExtractionResult.model_json_schema())["properties"]["moves"]["items"]["properties"]
     for field in ("effective_date", "is_background"):
         assert field in gem and field in cla
+
+
+# ----- immediate actions + undo -----
+def test_undo_discard_puts_row_back(tmp_path):
+    conn = _queue_db(tmp_path)
+    row = next(r for r in database.pending_moves(conn) if r["full_name"] == "C Three")
+    database.discard_queue_rows(conn, [row])
+    assert "C Three" not in [r["full_name"] for r in database.pending_moves(conn)]
+    assert database.undo_last(conn) == "Restored C Three"
+    back = next(r for r in database.pending_moves(conn) if r["full_name"] == "C Three")
+    assert back["move_id"] == row["move_id"]
+    assert database.review_metrics(conn)["reviewed"] == 0          # undone actions don't count
+
+
+def test_undo_save_removes_record_and_keeps_edits(tmp_path):
+    conn = _queue_db(tmp_path)
+    row = next(r for r in database.pending_moves(conn) if r["full_name"] == "A One")
+    database.approve_queue_rows(conn, [row | {"new_title": "Senior PM"}])
+    assert len(database.load_moves(conn)) == 1
+    assert database.undo_last(conn) == "Unsaved A One"
+    assert len(database.load_moves(conn)) == 0
+    back = next(r for r in database.pending_moves(conn) if r["full_name"] == "A One")
+    assert back["new_title"] == "Senior PM"                        # the person's edit survives
+
+
+def test_undo_reopens_a_finished_article(tmp_path):
+    conn = _queue_db(tmp_path)
+    row = next(r for r in database.pending_moves(conn) if r["full_name"] == "C Three")  # only move in article 2
+    database.approve_queue_rows(conn, [row])
+    assert dict(conn.execute("SELECT id, status FROM articles").fetchall())[2] == "reviewed"
+    database.undo_last(conn)
+    assert dict(conn.execute("SELECT id, status FROM articles").fetchall())[2] == "extracted"
+
+
+def test_undo_any_recent_action_not_just_last(tmp_path):
+    conn = _queue_db(tmp_path)
+    rows = {r["full_name"]: r for r in database.pending_moves(conn)}
+    database.discard_queue_rows(conn, [rows["A One"]])
+    database.approve_queue_rows(conn, [rows["C Three"]])
+    recent = database.recent_actions(conn)
+    assert [(a["full_name"], a["action"]) for a in recent] == [("C Three", "saved"), ("A One", "discarded")]
+    database.undo_action(conn, recent[1]["log_id"])                # undo the older one
+    assert "A One" in [r["full_name"] for r in database.pending_moves(conn)]
+    assert len(database.load_moves(conn)) == 1                     # C Three stays saved
+    assert database.undo_action(conn, recent[1]["log_id"]) == "Nothing to undo"
+
+
+def test_undo_with_nothing_to_undo(tmp_path):
+    assert database.undo_last(database.connect(str(tmp_path / "n.db"))) == "Nothing to undo"

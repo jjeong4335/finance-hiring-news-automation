@@ -73,7 +73,9 @@ CREATE TABLE IF NOT EXISTS review_log (
     ai_flagged   INTEGER NOT NULL,   -- 1 if the AI/evidence check marked the row needs_review
     ai_json      TEXT NOT NULL,      -- the move exactly as the AI produced it
     final_json   TEXT,               -- the row as the reviewer saved it (null when discarded)
-    reviewed_at  TEXT NOT NULL
+    reviewed_at  TEXT NOT NULL,
+    move_db_id   INTEGER,            -- id in moves when the save inserted a record (for undo)
+    undone       INTEGER NOT NULL DEFAULT 0
 )
 """
 
@@ -100,6 +102,11 @@ def connect(path: str = DB_PATH) -> sqlite3.Connection:
     conn.execute(CREATE_TABLE)
     conn.execute(CREATE_ARTICLES)
     conn.execute(CREATE_REVIEW_LOG)
+    log_columns = [row[1] for row in conn.execute("PRAGMA table_info(review_log)")]
+    if "move_db_id" not in log_columns:
+        conn.execute("ALTER TABLE review_log ADD COLUMN move_db_id INTEGER")
+    if "undone" not in log_columns:
+        conn.execute("ALTER TABLE review_log ADD COLUMN undone INTEGER NOT NULL DEFAULT 0")
     conn.execute(CREATE_FEED_LOG)
     # migration: older databases were created before desk_or_team existed
     columns = [row[1] for row in conn.execute("PRAGMA table_info(moves)")]
@@ -282,54 +289,92 @@ def _remove_from_queue(conn, article_id: int, move_ids: set[str]):
                      (json.dumps(payload), status, article_id))
 
 
-def _group_by_article(rows: list[dict]) -> dict[int, list[dict]]:
-    groups: dict[int, list[dict]] = {}
-    for row in rows:
-        groups.setdefault(int(row["article_id"]), []).append(row)
-    return groups
-
-
 def _ai_original(conn, article_id: int, move_id: str) -> dict:
     raw = conn.execute("SELECT extraction_json FROM articles WHERE id = ?", (article_id,)).fetchone()[0]
     return next((m for m in json.loads(raw or "{}").get("moves", []) if m.get("move_id") == move_id), {})
 
 
-def _log_reviews(conn, group: list[dict], action: str):
-    """Record what the AI produced next to what the person decided. Must run before the
-    rows are removed from the queue, while the AI originals are still there."""
+def _log_review(conn, row: dict, action: str, move_db_id=None) -> int:
+    """Record what the AI produced next to what the person decided. Returns the log id (for undo)."""
+    ai = _ai_original(conn, int(row["article_id"]), row["move_id"])
+    final = {f: _clean(row.get(f)) for f in REVIEWED_FIELDS} if action == "saved" else None
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     with conn:
-        for row in group:
-            ai = _ai_original(conn, int(row["article_id"]), row["move_id"])
-            final = {f: _clean(row.get(f)) for f in REVIEWED_FIELDS} if action == "saved" else None
-            conn.execute(
-                "INSERT INTO review_log (article_id, action, ai_flagged, ai_json, final_json, reviewed_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (int(row["article_id"]), action, int(bool(ai.get("needs_review"))), json.dumps(ai),
-                 json.dumps(final) if final is not None else None, now),
-            )
+        cur = conn.execute(
+            "INSERT INTO review_log (article_id, action, ai_flagged, ai_json, final_json, reviewed_at, move_db_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (int(row["article_id"]), action, int(bool(ai.get("needs_review"))), json.dumps(ai),
+             json.dumps(final) if final is not None else None, now, move_db_id),
+        )
+    return cur.lastrowid
 
 
 def approve_queue_rows(conn, rows: list[dict]) -> tuple[int, int]:
-    """Save the given (possibly edited) queue rows, then remove them from the queue.
-    Returns (inserted, skipped)."""
+    """Save the given (possibly edited) queue rows immediately, then remove them from the queue.
+    Every row is logged, so any of them can be undone. Returns (inserted, skipped)."""
     inserted = skipped = 0
-    for article_id, group in _group_by_article(rows).items():
-        _log_reviews(conn, group, "saved")
-        first = group[0]
-        ins, skp = save_moves(conn, group, first.get("source_name"), first.get("source_url"),
-                              first.get("publication_date"))
+    for row in rows:
+        ins, skp = save_moves(conn, [row], row.get("source_name"), row.get("source_url"),
+                              row.get("publication_date"))
+        move_db_id = conn.execute("SELECT MAX(id) FROM moves").fetchone()[0] if ins else None
+        _log_review(conn, row, "saved", move_db_id)       # logged while the AI original is still queued
+        _remove_from_queue(conn, int(row["article_id"]), {row["move_id"]})
         inserted, skipped = inserted + ins, skipped + skp
-        _remove_from_queue(conn, article_id, {r["move_id"] for r in group})
     return inserted, skipped
 
 
 def discard_queue_rows(conn, rows: list[dict]) -> int:
-    """Reject rows without saving them."""
-    for article_id, group in _group_by_article(rows).items():
-        _log_reviews(conn, group, "discarded")
-        _remove_from_queue(conn, article_id, {r["move_id"] for r in group})
+    """Reject rows without saving them. Nothing is deleted: the AI original stays in the log
+    and the row can be restored with undo."""
+    for row in rows:
+        _log_review(conn, row, "discarded")
+        _remove_from_queue(conn, int(row["article_id"]), {row["move_id"]})
     return len(rows)
+
+
+# ---------- undo ----------
+def recent_actions(conn, limit=20) -> list[dict]:
+    """Latest review decisions that can still be undone, newest first."""
+    cur = conn.execute(
+        "SELECT id, article_id, action, ai_json, final_json, reviewed_at FROM review_log "
+        "WHERE undone = 0 ORDER BY id DESC LIMIT ?", (limit,))
+    out = []
+    for log_id, article_id, action, ai_json, final_json, reviewed_at in cur.fetchall():
+        ai = json.loads(ai_json)
+        name = (json.loads(final_json) if final_json else ai).get("full_name") or ai.get("full_name")
+        out.append({"log_id": log_id, "article_id": article_id, "action": action,
+                    "full_name": name, "reviewed_at": reviewed_at})
+    return out
+
+
+def undo_action(conn, log_id: int) -> str:
+    """Reverse one Save or Discard: remove any stored record and put the move back in the queue
+    (with the reviewer's edits, if it had been saved). Returns a short description."""
+    row = conn.execute("SELECT article_id, action, ai_json, final_json, move_db_id, undone "
+                       "FROM review_log WHERE id = ?", (log_id,)).fetchone()
+    if row is None or row[5]:
+        return "Nothing to undo"
+    article_id, action, ai_json, final_json, move_db_id, _ = row
+    move = json.loads(ai_json)
+    if final_json:  # bring back the edited version the person saved, not the raw AI output
+        move.update({k: v for k, v in json.loads(final_json).items()})
+    raw = conn.execute("SELECT extraction_json FROM articles WHERE id = ?", (article_id,)).fetchone()
+    payload = json.loads((raw[0] if raw else None) or "{}")
+    moves = [m for m in payload.get("moves", []) if m.get("move_id") != move.get("move_id")]
+    moves.append(move)
+    payload["moves"] = moves
+    with conn:
+        if move_db_id:
+            conn.execute("DELETE FROM moves WHERE id = ?", (move_db_id,))
+        conn.execute("UPDATE articles SET extraction_json = ?, status = 'extracted' WHERE id = ?",
+                      (_with_move_ids(json.dumps(payload)), article_id))
+        conn.execute("UPDATE review_log SET undone = 1 WHERE id = ?", (log_id,))
+    return f"{'Unsaved' if action == 'saved' else 'Restored'} {move.get('full_name', 'move')}"
+
+
+def undo_last(conn) -> str:
+    latest = recent_actions(conn, limit=1)
+    return undo_action(conn, latest[0]["log_id"]) if latest else "Nothing to undo"
 
 
 def _rate(part: int, whole: int):
@@ -341,7 +386,7 @@ def review_metrics(conn) -> dict:
     precision: share of AI-extracted moves people kept.
     field_correction_rate: among kept moves, how often people changed each field.
     Moves the AI never extracted can't appear here (recall needs evaluate.py or the spot-check)."""
-    logs = conn.execute("SELECT action, ai_flagged, ai_json, final_json FROM review_log").fetchall()
+    logs = conn.execute("SELECT action, ai_flagged, ai_json, final_json FROM review_log WHERE undone = 0").fetchall()
     saved = [r for r in logs if r[0] == "saved"]
     flagged = [r for r in logs if r[1]]
     unflagged = [r for r in logs if not r[1]]
