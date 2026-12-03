@@ -7,6 +7,7 @@ Usage:
     python ingest.py --analyze          # fetch, then run AI extraction on new articles
     python ingest.py --analyze-only     # only run extraction on articles already fetched
     python ingest.py --cleanup          # mark duplicates / non-finance articles already collected
+    python ingest.py --reanalyze        # re-filter + re-extract queued articles after a prompt change
     python ingest.py --watch            # near-real-time: fetch + analyze every 15 minutes
     python ingest.py --watch --interval 10
 
@@ -35,11 +36,14 @@ REQUEST_DELAY = 3  # seconds between requests to the same site
 MAX_TEXT_CHARS = 6000
 
 # A headline/summary must look like a people move...
+# Verbs that announce a change of job. Checked in the HEADLINE only: job titles like "head of" or
+# "partner" appear in almost every finance story, so they are not evidence of a move.
 MOVE_PATTERN = re.compile(
-    r"\b(appoint\w*|names?|named|hires?|hired|joins?|joined|promot\w*|"
-    r"retires?|retired|retiring|retirement of|steps? down|stepping down|successor|succeed\w*|elevat\w*|"
-    r"welcomes?|adds?|added|taps|tapped|recruits?|recruited|poach\w*|departs?|departure|leaves|exits?|"
-    r"chief \w+ officer|managing director|head of|president|partner)\b",
+    r"\b(appoint\w*|names?|named|hires?|hired|hiring|join\w*|promot\w*|"
+    r"retires?|retired|retiring|steps? down|stepping down|successor|succeed\w*|elevat\w*|"
+    r"welcomes?|adds?|added|taps|tapped|recruits?|recruited|poach\w*|lures?|snags?|"
+    r"departs?|departing|departure|leaves|leaving|to leave|exits?|exiting|quits?|resigns?|resigned|"
+    r"moves to|moving to)\b",
     re.IGNORECASE,
 )
 # ...about a financial-services firm (banking, asset/wealth management, hedge funds, PE)...
@@ -73,8 +77,8 @@ def filter_reason(title: str, summary: str = "", require_finance: bool = True) -
     text = f"{title} {summary}"
     if EXCLUDE_PATTERN.search(title):
         return "excluded (earnings / healthcare / advice)"
-    if not MOVE_PATTERN.search(text):
-        return "no people-move word"
+    if not MOVE_PATTERN.search(title):
+        return "no people-move word in headline"
     if require_finance and not (FINANCE_PATTERN.search(text) or FIRM_NAME_PATTERN.search(text)):
         return "people move, but no finance signal"
     return "match"
@@ -199,7 +203,7 @@ def check_feeds(feeds, fetcher=fetch, show=12) -> None:
             continue
         reasons = [(filter_reason(i["title"], i["summary"], needs_finance_check(feed)), i["title"]) for i in items]
         kept = [t for r, t in reasons if r == "match"]
-        near = [(r, t) for r, t in reasons if r not in ("match", "no people-move word")]
+        near = [(r, t) for r, t in reasons if r not in ("match", "no people-move word in headline")]
         print(f"OK    {feed['name']}: {len(items)} items, {len(kept)} kept, {len(near)} near misses")
         for t in kept[:show]:
             print(f"   KEEP  {t[:110]}")
@@ -310,6 +314,29 @@ def cleanup(conn, feeds=None) -> dict:
     return stats
 
 
+def reanalyze(conn, limit=50, extractor=None, delay=4) -> dict:
+    """Re-run extraction (e.g. after a prompt change) on articles still waiting in the queue,
+    and re-apply the headline filter first so obvious non-moves don't cost an LLM call."""
+    stats = {"requeued": 0, "filtered_out": 0}
+    for art in database.list_articles(conn, statuses=("extracted", "not_finance", "no_moves")):
+        feed = next((f for f in load_feeds_safe() if f["name"] == art["source_name"]), {})
+        if not is_people_move(art["title"], art["text"][:600], needs_finance_check(feed)):
+            database.set_article_status(conn, art["id"], "filtered_out")
+            stats["filtered_out"] += 1
+            continue
+        database.set_article_result(conn, art["id"], "new")
+        stats["requeued"] += 1
+    stats |= run_analyze(conn, limit=limit, extractor=extractor, delay=delay)
+    return stats
+
+
+def load_feeds_safe() -> list[dict]:
+    try:
+        return json.loads(FEEDS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+
+
 MIN_INTERVAL_MINUTES = 5  # be polite to the feeds
 
 
@@ -349,6 +376,8 @@ def main():
     parser.add_argument("--analyze", action="store_true", help="also run AI extraction on new articles")
     parser.add_argument("--analyze-only", action="store_true", help="skip fetching; only run extraction")
     parser.add_argument("--limit", type=int, default=20, help="max new articles per run")
+    parser.add_argument("--reanalyze", action="store_true",
+                        help="re-run extraction on articles waiting in the queue (after a prompt change)")
     parser.add_argument("--cleanup", action="store_true",
                         help="mark duplicate and non-finance articles already collected")
     parser.add_argument("--watch", action="store_true", help="keep running: fetch + analyze on a schedule")
@@ -364,6 +393,9 @@ def main():
     conn = database.connect()
     if args.cleanup:
         print(cleanup(conn, feeds))
+        return
+    if args.reanalyze:
+        print(reanalyze(conn, limit=args.limit))
         return
     if args.watch:
         print(f"Watching {len(feeds)} feed(s) every {max(args.interval, MIN_INTERVAL_MINUTES)} min. Ctrl+C to stop.")

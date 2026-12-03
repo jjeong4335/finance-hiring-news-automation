@@ -26,6 +26,17 @@ MAX_RETRIES = 2
 
 SYSTEM_PROMPT = """You extract personnel moves from financial industry news.
 
+What counts as a move: the article reports that a person's job changed or will change:
+hired, joined, left, departed, promoted, appointed, named to a role, moved internally,
+retired, stepped down. Every move needs a person whose role or employer changes.
+
+What is NOT a move (return no record for these people):
+- People quoted or commenting in the article.
+- People only described in their current role (e.g. "said John Smith, CIO of X").
+- Fund performance, fund launches, market stories, deals, stake changes or allocations,
+  unless the article also says someone changed jobs.
+If no one changes jobs, return an empty list.
+
 Rules:
 - Only use facts written in the article. Never guess or add outside knowledge.
 - If a field is not stated, return null.

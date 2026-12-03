@@ -265,7 +265,7 @@ def test_filter_reason_explains_rejections():
     assert ingest.filter_reason("Sample Capital Appoints Jane Example as CIO") == "match"
     assert ingest.filter_reason("Lycia Therapeutics Reports Financial Results").startswith("excluded")
     assert ingest.filter_reason("Demo Foods Names New Chief Marketing Officer") == "people move, but no finance signal"
-    assert ingest.filter_reason("Demo Foods Launches Snack") == "no people-move word"
+    assert ingest.filter_reason("Demo Foods Launches Snack") == "no people-move word in headline"
 
 
 def test_check_feeds_prints_keep_and_skip(capsys):
@@ -310,3 +310,60 @@ def test_mixed_article_flags_non_finance_rows(tmp_path):
     assert rows["Person 0"]["needs_review"] is False
     assert rows["Person 1"]["needs_review"] is True and "financial services" in rows["Person 1"]["review_reason"]
     assert rows["Person 2"]["needs_review"] is False  # unclear is kept, not punished
+
+
+# ----- headline verbs on real Hedgeweek headlines (finance_only feed) -----
+REAL_MOVES = [
+    "Fasanara hires senior quant ODD specialist",
+    "Citadel hires Anchorage Capital analyst for London high yield team",
+    "BlueCrest rates trader Ben Turner departs after seven months as partner",
+    "Fasanara Capital hires Susquehanna veteran for sports trading role",
+    "Millennium hires senior oil traders from Vitol and Gunvor",
+    "Citadel hires former Citi emerging markets rates head as macro portfolio manager",
+    "Balyasny hires Jain Global's former APAC portfolio finance head",
+]
+REAL_NON_MOVES = [
+    "D1 Capital gains 6.4% in November, up 26.3% this year",
+    "Glilot Capital's AI hedge fund targets $200m",
+    "Citadel Securities sees December rebound as systematic funds rebuild exposure",
+    "Numerai AUM surges towards $1bn as AI hedge fund prepares soft-close",
+    "Governments lean on hedge funds to absorb rising bond issuance",
+    "Traders build $40m options bet on Fed cuts as soon as late 2027",
+    "Saranac triples hedge fund allocation to nearly 15% as it adjusts portfolio hedges",
+    "InCred launches emerging markets long/short credit hedge fund",
+    "Point72 more than doubles Mastercard stake in Q3",
+    "No, AI isn't lowering the barrier to entry for quant hedge funds",
+    "South Korean stocks rally as authorities move to expand $8bn market stabilisation fund",
+    "Standard Chartered to arrange $600m emerging markets infrastructure CLO",
+]
+
+
+def test_headline_filter_on_real_trade_press():
+    summary = "The head of credit, a partner and the president of the fund commented."  # job titles everywhere
+    kept_moves = [t for t in REAL_MOVES if ingest.is_people_move(t, summary, require_finance=False)]
+    kept_non = [t for t in REAL_NON_MOVES if ingest.is_people_move(t, summary, require_finance=False)]
+    assert kept_moves == REAL_MOVES           # recall: no real move lost
+    assert kept_non == []                     # precision on this sample: 12/12 non-moves dropped
+
+
+def test_job_titles_in_summary_no_longer_count_as_moves():
+    assert ingest.filter_reason("D1 Capital gains 6.4% in November", "head of trading, partner") \
+        == "no people-move word in headline"
+
+
+def test_reanalyze_refilters_then_reextracts(tmp_path, monkeypatch):
+    conn = database.connect(str(tmp_path / "r.db"))
+    monkeypatch.setattr(ingest, "load_feeds_safe", lambda: [{"name": "Hedgeweek", "finance_only": True}])
+    database.add_article(conn, "https://example.com/m", REAL_MOVES[1], "Hedgeweek", None, "FIXTURE text")
+    database.add_article(conn, "https://example.com/n", REAL_NON_MOVES[0], "Hedgeweek", None, "FIXTURE text")
+    for i in (1, 2):
+        database.set_article_result(conn, i, "extracted", json.dumps({"moves": [_move(f"Old {i}")]}))
+
+    def fake_extract(text):
+        return SimpleNamespace(moves=[PersonMove(full_name="New Person", movement_type="new_hire",
+                                                 evidence="FIXTURE text", is_financial_services=True)],
+                               model="fake", seconds=0.1, input_tokens=1, output_tokens=1)
+
+    stats = ingest.reanalyze(conn, extractor=fake_extract, delay=0)
+    assert stats["requeued"] == 1 and stats["filtered_out"] == 1 and stats["extracted"] == 1
+    assert [r["full_name"] for r in database.pending_moves(conn)] == ["New Person"]

@@ -162,9 +162,11 @@ Reports name recall, extra (unsupported) moves, and per-field accuracy (previous
 **Results:** _to be filled in from an actual run (provider, model, sample size, accuracy, failures)._
 
 ## Two-stage filter (cheap first, precise second)
-1. **Rules** (`ingest.py`, free): keep headlines with a people-move word and, for general newswires, a financial-services signal. Drop earnings releases, healthcare and advice pieces. This stage favors recall: it's better to let a few extra articles through than to miss real moves.
-2. **LLM** (`extractor.py`, paid per call): for each move, decides whether the firm is financial services. Articles where every move is outside finance never reach the Review Queue. Mixed articles keep the non-finance rows unticked and flagged.
+1. **Rules** (`ingest.py`, free): keep items whose **headline** has a job-change verb (hires, joins, departs, appoints, promotes, retires...) and, for general newswires, a financial-services signal. Job titles alone ("head of", "partner") don't count, because they appear in almost every finance story. Drop earnings releases, healthcare and advice pieces. This stage favors recall: it's better to let a few extra articles through than to miss real moves.
+2. **LLM** (`extractor.py`, paid per call): extracts only people whose job changes (people who are merely quoted or mentioned are excluded) and decides whether each firm is financial services. Articles where every move is outside finance never reach the Review Queue. Mixed articles keep the non-finance rows unticked and flagged.
 3. **People** review only the flagged rows.
+
+After changing the rules or the prompt, `python ingest.py --reanalyze` re-filters and re-extracts everything still waiting in the queue.
 
 `python ingest.py --check` shows, per feed, which headlines were kept and which were narrowly rejected and why, so the rules can be tuned against real data.
 
