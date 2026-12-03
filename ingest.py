@@ -408,6 +408,16 @@ def fetch_article(url: str, fetcher=fetch, robots=None) -> dict:
             "publication_date": (published or "")[:10], "text": text}
 
 
+def annotate_mistakes(rows: list[dict], feeds=None) -> list[dict]:
+    """For articles the rules removed, add which rule fired, so the fix is obvious."""
+    feeds = feeds if feeds is not None else load_feeds_safe()
+    for row in rows:
+        if row["stage_code"] == "filtered_out" and not row["rule_reason"]:
+            feed = next((f for f in feeds if f["name"] == row["source"]), {})
+            row["rule_reason"] = filter_reason(row["title"] or "", row["text_start"], needs_finance_check(feed))
+    return rows
+
+
 def restore_headline(conn, row: dict, fetcher=fetch, robots=None) -> bool:
     """A person says a rejected headline was a real move: fetch it into the inbox for extraction."""
     robots = robots or allowed_by_robots

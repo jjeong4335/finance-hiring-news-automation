@@ -104,9 +104,22 @@ def run_predictions(article_ids: list[str]) -> dict:
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--cached", action="store_true", help="re-score saved predictions without API calls")
+    parser.add_argument("--mistakes", action="store_true",
+                        help="export the articles reviewers said the filters got wrong (data/filter_mistakes.csv)")
     parser.add_argument("--reviews", action="store_true",
                         help="report AI quality from Review Queue decisions (no labeling needed)")
     args = parser.parse_args()
+
+    if args.mistakes:
+        import database
+        import exporter
+        table = exporter.mistakes_table(database.connect())
+        out = Path("data/filter_mistakes.csv")
+        table.to_csv(out, index=False)
+        print(f"{len(table)} filter mistake(s) reported by reviewers -> {out}")
+        if len(table):
+            print(table.groupby(["stage", "rule_reason"], dropna=False).size().to_string())
+        return
 
     if args.reviews:
         import database

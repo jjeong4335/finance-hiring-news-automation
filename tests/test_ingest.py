@@ -791,3 +791,50 @@ def test_restore_rule_filtered_article_with_ai_moves_goes_to_queue(tmp_path):
     assert database.restore_article(conn, 1) == "Review Queue"
     row = database.pending_moves(conn)[0]
     assert row["needs_review"] and "rule filter skipped it" in row["review_reason"]
+
+
+# ----- filter mistakes list (reviewer verdicts -> engineers) -----
+def test_filter_mistakes_collects_every_restore_and_miss(tmp_path, monkeypatch):
+    import exporter
+    monkeypatch.setattr(ingest, "load_feeds_safe", lambda: [{"name": "PRN", "finance_only": False}])
+    conn = database.connect(str(tmp_path / "fm.db"))
+    # 1) rules removed an article that was a real move
+    database.add_article(conn, "https://example.com/r", "Demo Advisory names Jane Example managing director",
+                         "PRN", "2026-12-03", "Demo Advisory is a consulting firm.")
+    database.set_article_result(conn, 1, "filtered_out", json.dumps({"moves": [_move("Jane Example")]}))
+    # 2) AI said not financial services, wrongly
+    database.add_article(conn, "https://example.com/n", "FIXTURE B", "PRN", None, "t")
+    database.set_article_result(conn, 2, "not_finance", json.dumps({"moves": [_move("Tom Test")]}))
+    # 3) AI correctly said no move -> confirmed, must NOT be listed
+    database.add_article(conn, "https://example.com/c", "FIXTURE C", "PRN", None, "t")
+    database.set_article_result(conn, 3, "no_moves", "{}")
+    # 4) a headline the rules dropped before collection
+    database.log_rejected_headline(conn, "https://example.com/h", "PRN", "Demo Co taps CRO", None,
+                                   "people move, but no finance signal")
+
+    database.restore_article(conn, 1)
+    database.restore_article(conn, 2)
+    database.confirm_rejection(conn, 3)
+    database.audit_rejected_headline(conn, database.sample_rejected_headlines(conn, 1)[0]["id"], "missed")
+
+    table = exporter.mistakes_table(conn)
+    assert len(table) == 3
+    assert set(table["stage"]) == {"Rules (after collection)", "AI: said not financial services",
+                                   "Rules (headline, before collection)"}
+    rule_row = table[table["stage"] == "Rules (after collection)"].iloc[0]
+    assert rule_row["rule_reason"] == "people move, but no finance signal"      # tells engineers what to fix
+    assert rule_row["people_found"] == "Jane Example"
+    assert table["reported_at"].notna().all()
+
+
+def test_mistakes_csv_from_command_line(tmp_path, monkeypatch, capsys):
+    import evaluate, sys as _sys
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "data").mkdir()
+    conn = database.connect("data/talent.db")
+    database.log_rejected_headline(conn, "https://example.com/h", "PRN", "Demo Co taps CRO", None, "x")
+    database.audit_rejected_headline(conn, 1, "missed")
+    monkeypatch.setattr(_sys, "argv", ["evaluate.py", "--mistakes"])
+    evaluate.main()
+    assert "1 filter mistake(s)" in capsys.readouterr().out
+    assert (tmp_path / "data" / "filter_mistakes.csv").read_text().count("Demo Co taps CRO") == 1

@@ -40,7 +40,7 @@ def test_flows_count_both_sides_of_a_move(tmp_path):
 
 def test_workbook_sheets_and_counts(tmp_path):
     wb = load_workbook(io.BytesIO(exporter.build_workbook(_db(tmp_path))))
-    assert wb.sheetnames == ["People Moves", "By Firm", "Desk Map", "Firm Flows", "AI Quality", "About"]
+    assert wb.sheetnames == ["People Moves", "By Firm", "Desk Map", "Firm Flows", "AI Quality", "Filter Mistakes", "About"]
 
     by_firm = {row[0]: row for row in wb["By Firm"].iter_rows(min_row=2, values_only=True)}
     header = [c.value for c in wb["By Firm"][1]]

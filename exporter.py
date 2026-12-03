@@ -6,6 +6,7 @@ Sheets:
   Desk Map      per firm and desk/team: the same counts, one row per desk
   Firm Flows    the people behind those counts, seen from each firm's side
   AI Quality    precision and field correction rates from reviews, filter miss rates
+  Filter Mistakes  articles people said the filters wrongly removed, with the rule that fired
   About         what the data is and isn't
 """
 
@@ -99,6 +100,19 @@ def _quality_table(conn) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=["area", "metric", "value"])
 
 
+MISTAKE_COLUMNS = ["reported_at", "stage", "rule_reason", "title", "people_found", "source", "published", "link"]
+
+
+def mistakes_table(conn) -> pd.DataFrame:
+    """Articles/headlines people marked as wrongly filtered (see database.filter_mistakes)."""
+    import ingest
+    rows = ingest.annotate_mistakes(database.filter_mistakes(conn))
+    table = pd.DataFrame(rows, columns=list(rows[0]) if rows else MISTAKE_COLUMNS).reindex(columns=MISTAKE_COLUMNS)
+    table["reported_at"] = table["reported_at"].map(
+        lambda v: f"{v[:10]} {v[11:16]} UTC" if isinstance(v, str) and len(v) >= 16 else v)
+    return table
+
+
 def _style(ws, link_column=None, percent_rows=None):
     header = ws[1]
     for cell in header:
@@ -128,6 +142,7 @@ def build_workbook(conn) -> bytes:
     by_firm = _count_table(flows, ["firm"])
     desk_map = _count_table(flows, ["firm", "desk_or_team"])
     quality = _quality_table(conn)
+    mistakes = mistakes_table(conn)
     about = pd.DataFrame({"item": [
         "Generated (UTC)", "Records", "Firms", "Source",
         "Coverage", "Quality",
@@ -147,6 +162,7 @@ def build_workbook(conn) -> bytes:
         desk_map.to_excel(writer, sheet_name="Desk Map", index=False)
         flows.to_excel(writer, sheet_name="Firm Flows", index=False)
         quality.to_excel(writer, sheet_name="AI Quality", index=False)
+        mistakes.to_excel(writer, sheet_name="Filter Mistakes", index=False)
         about.to_excel(writer, sheet_name="About", index=False)
 
         _style(writer.sheets["People Moves"], link_column="source_url")
@@ -154,6 +170,7 @@ def build_workbook(conn) -> bytes:
         _style(writer.sheets["Desk Map"])
         _style(writer.sheets["Firm Flows"], link_column="source_url")
         _style(writer.sheets["AI Quality"])
+        _style(writer.sheets["Filter Mistakes"], link_column="link")
         _style(writer.sheets["About"])
         ws = writer.sheets["AI Quality"]
         for row in ws.iter_rows(min_row=2):

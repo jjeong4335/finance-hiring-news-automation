@@ -122,7 +122,15 @@ def connect(path: str = DB_PATH) -> sqlite3.Connection:
         conn.execute("ALTER TABLE articles ADD COLUMN audit TEXT")
     if "attempts" not in article_columns:
         conn.execute("ALTER TABLE articles ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
+    if "audit_at" not in article_columns:
+        conn.execute("ALTER TABLE articles ADD COLUMN audit_at TEXT")
+    if "audit_at" not in [row[1] for row in conn.execute("PRAGMA table_info(feed_log)")]:
+        conn.execute("ALTER TABLE feed_log ADD COLUMN audit_at TEXT")
     return conn
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 # ---------- ingested articles (the automated inbox) ----------
@@ -433,7 +441,8 @@ def list_rejections(conn, unchecked_only=True) -> list[dict]:
 def confirm_rejection(conn, article_id: int):
     """A person agrees the article had no relevant people move."""
     with conn:
-        conn.execute("UPDATE articles SET audit = 'confirmed:' || status WHERE id = ?", (article_id,))
+        conn.execute("UPDATE articles SET audit = 'confirmed:' || status, audit_at = ? WHERE id = ?",
+                     (_now(), article_id))
 
 
 def restore_article(conn, article_id: int) -> str:
@@ -454,9 +463,9 @@ def restore_article(conn, article_id: int) -> str:
         # nothing usable was extracted; open it in the single-article analyzer for a manual pass
         new_status, place = "missed", "Single Article Analyzer"
     with conn:
-        conn.execute("UPDATE articles SET status = ?, extraction_json = ?, audit = ? WHERE id = ?",
+        conn.execute("UPDATE articles SET status = ?, extraction_json = ?, audit = ?, audit_at = ? WHERE id = ?",
                      (new_status, _with_move_ids(json.dumps(payload)) if moves else raw,
-                      f"restored:{status}", article_id))
+                      f"restored:{status}", _now(), article_id))
     return place
 
 
@@ -491,7 +500,7 @@ def sample_rejected_headlines(conn, n=10) -> list[dict]:
 def audit_rejected_headline(conn, log_id: int, verdict: str) -> dict:
     """verdict: 'correct' (not a finance people move) or 'missed' (the rules were wrong)."""
     with conn:
-        conn.execute("UPDATE feed_log SET audit = ? WHERE id = ?", (verdict, log_id))
+        conn.execute("UPDATE feed_log SET audit = ?, audit_at = ? WHERE id = ?", (verdict, _now(), log_id))
     cur = conn.execute("SELECT * FROM feed_log WHERE id = ?", (log_id,))
     return dict(zip([c[0] for c in cur.description], cur.fetchone()))
 
@@ -520,3 +529,33 @@ def record_failure(conn, article_id: int, error: str):
     with conn:
         conn.execute("UPDATE articles SET status = 'error', error = ?, attempts = attempts + 1 WHERE id = ?",
                      (error, article_id))
+
+
+# ---------- filter mistakes: what people said the filters got wrong (for engineers) ----------
+MISTAKE_STAGES = {
+    "filtered_out": "Rules (after collection)",
+    "headline": "Rules (headline, before collection)",
+    "no_moves": "AI: said no people move",
+    "not_finance": "AI: said not financial services",
+}
+
+
+def filter_mistakes(conn) -> list[dict]:
+    """Every article or headline a person marked as wrongly filtered, newest first.
+    Engineers use this list to fix rules / prompts and to add regression tests."""
+    rows = []
+    for art in conn.execute(
+            "SELECT id, title, url, source_name, publication_date, text, extraction_json, audit, audit_at "
+            "FROM articles WHERE audit LIKE 'restored:%'").fetchall():
+        art_id, title, url, source, published, text, extraction, audit, audit_at = art
+        stage = audit.split(":", 1)[1]
+        names = ", ".join(m.get("full_name", "?") for m in json.loads(extraction or "{}").get("moves", []))
+        rows.append({"stage": MISTAKE_STAGES.get(stage, stage), "stage_code": stage, "title": title,
+                     "source": source, "published": published, "reported_at": audit_at, "people_found": names,
+                     "rule_reason": None, "text_start": (text or "")[:600], "link": url})
+    for log_id, feed, title, link, published, reason, audit_at in conn.execute(
+            "SELECT id, feed, title, link, published, reason, audit_at FROM feed_log WHERE audit = 'missed'"):
+        rows.append({"stage": MISTAKE_STAGES["headline"], "stage_code": "headline", "title": title,
+                     "source": feed, "published": published, "reported_at": audit_at, "people_found": "",
+                     "rule_reason": reason, "text_start": "", "link": link})
+    return sorted(rows, key=lambda r: r["reported_at"] or "", reverse=True)

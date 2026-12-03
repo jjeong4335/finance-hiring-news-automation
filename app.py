@@ -564,6 +564,28 @@ with tab_analysis:
         st.caption(f"Based on {qm['saved']} approved and {qm['discarded']} rejected. "
                    "People the AI missed entirely aren't counted here; see 'Double-check what was skipped'.")
 
+    mistakes = exporter.mistakes_table(conn)
+    with st.expander(f"Filter mistakes reported by reviewers ({len(mistakes)}) · for engineers"):
+        st.caption("Every article or headline someone marked **Restore** / **Missed** under 'Double-check what was "
+                   "skipped'. Use it to fix the rules or the AI instructions, then add a test so the same "
+                   "mistake can't come back. Also in the Excel download (Filter Mistakes sheet) and via "
+                   "`python evaluate.py --mistakes`.")
+        if mistakes.empty:
+            st.caption("None reported yet.")
+        else:
+            by_stage = mistakes["stage"].value_counts()
+            cols = st.columns(len(by_stage))
+            for col, (stage, n) in zip(cols, by_stage.items()):
+                col.metric(stage, n)
+            st.dataframe(mistakes, width="stretch", hide_index=True, placeholder="",
+                         column_config={
+                             "reported_at": "Reported", "stage": "Removed by", "rule_reason": "Rule that fired",
+                             "title": st.column_config.TextColumn("Headline", width="large"),
+                             "people_found": "People in it", "source": "Source", "published": "Published",
+                             "link": st.column_config.LinkColumn("Link", display_text="open ↗")})
+            st.download_button("Download as CSV", mistakes.to_csv(index=False).encode(), "filter_mistakes.csv",
+                               "text/csv")
+
     if len(data):
         with st.expander("Draft a candidate profile (uses only saved records)"):
             person = st.selectbox("Person", sorted(data["full_name"].unique()))

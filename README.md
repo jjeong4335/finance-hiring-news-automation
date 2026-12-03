@@ -234,6 +234,18 @@ After changing the rules or the prompt, `python ingest.py --reanalyze` re-filter
 - Firm normalization covers legal suffixes and a hand-maintained alias list, not every variant.
 - Gemini's free tier has rate limits, and free-tier prompts may be used by Google to improve its products. A production setup should use a paid or enterprise tier.
 
+## Improvement loop: reviewers → engineers
+1. Reviewers spot-check what was skipped and mark **Restore** / **Missed** when a filter was wrong. No code needed.
+2. Each verdict is stored with the stage that removed the item and the time.
+3. Engineers open **Filter mistakes reported by reviewers** in ② Results & export, the **Filter Mistakes** sheet in the Excel file, or run:
+   ```bash
+   python evaluate.py --mistakes     # writes data/filter_mistakes.csv and a summary by stage and rule
+   ```
+   For rule-stage mistakes the list shows which rule fired (e.g. "people move, but no finance signal").
+4. Fix the rule or the AI instructions, add a regression test with the real case, and re-run `python ingest.py --reanalyze`.
+
+Example: a reviewer restored "Hilco Global … Appointment of Justin Lushing as Managing Director". The rule that fired was "no finance signal", because "financial services" wasn't in the finance keywords. The keyword was added with a test, so the same miss can't recur. Over time these verdicts are also the labels a future classifier would train on.
+
 ## Where machine learning fits (and why it isn't here yet)
 
 **Not yet, on purpose.**
