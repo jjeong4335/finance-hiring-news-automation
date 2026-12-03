@@ -151,30 +151,32 @@ python evaluate.py
 ```
 
 ## Using the app
-The page has a toolbar (Live / Cached demo, **Fetch & analyze**, queue counts) and two tabs.
+Written for researchers, not developers: plain labels, a short "How this works" note on each tab, and no developer menus.
 
-### Review tab
-- **Table**: every move waiting for review, full width. ⚠️ rows come first and are tinted yellow. The row open in the detail panel is highlighted in blue. Click any row to open it.
-- **Detail panel**: the evidence quote, a link to the article, the reason a row was flagged, and editable fields. **Save** and **Discard** apply immediately and move on to the next row.
-- **Save all N unflagged**: one click for every row whose evidence was found and nothing was flagged.
-- **Undo**: reverses the last save or discard. **Recent actions** lists the last 20 with an undo button each. Discarded rows are never deleted, and undoing a save keeps your edits.
-- **Filtered out: spot-check** and **Analyze a single article** (paste text, the cached demo, restored articles) are collapsible sections below.
+**Top bar:** **Check for new articles** (collect + AI read), **Get older articles** (pick a date range), how many people are waiting for review, and a ⚙ settings button (Live / Demo mode, which AI model is in use).
 
-Keyboard shortcuts use Option (⌥) so normal typing never triggers them. They also work while the cursor is in a field, and a save includes what you just typed.
+### ① Review new moves
+- **Table**: everyone the AI found, ⚠️ rows first (tinted yellow). The row open below is highlighted in blue. Click any row to open it.
+- **Detail panel**: why a row needs a check, the article quote, a link to the article, and editable fields. **Approve** and **Reject** apply immediately and move to the next person.
+- **Approve all without ⚠️**: one click for every row the checks found nothing wrong with.
+- **Undo** reverses your last action. **Recently approved / rejected** lists the last 20, each with Undo. Nothing is deleted, and undoing an approval keeps your edits.
+- Below: **Double-check what was skipped** (spot-check the filters) and **Paste an article yourself** (e.g. from an email newsletter, or the saved demo example).
+
+Shortcuts use Option (⌥), so typing never triggers them. They work while a field is focused, and an approval includes what you just typed.
 
 | Keys | Action |
 |---|---|
-| ⌥S | Save the open row |
-| ⌥D | Discard the open row |
-| ⌥J / ⌥K | Next / previous row |
-| ⌥N | Next ⚠️ row |
+| ⌥S | Approve |
+| ⌥D | Reject |
+| ⌥J / ⌥K | Next / previous person |
+| ⌥N | Next ⚠️ |
 | ⌥Z | Undo |
 
-### Analysis tab
-Counts, hiring by firm, the **Desk & team map** (pick a firm), saved records, **Export to Excel**, AI quality from reviews, and candidate bio drafts built only from saved records.
+### ② Results & export
+Counts, hiring by firm, the **Desk & team map** (busiest firm first), all approved moves, **Download Excel**, "How accurate is the AI?", and candidate bio drafts built only from approved records.
 
 ### Cached demo mode
-After a good live run, click **Save as demo cache**. Then **Cached demo (no live API call)** in the sidebar replays that real result, clearly labeled. Use it if the network or API fails during a presentation.
+After a good live run, click **Save as demo example**. Then ⚙ → **Demo** replays that real result, clearly labeled. Use it if the network or API fails during a presentation.
 
 ## Evaluation
 Two complementary measurements:
