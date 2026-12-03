@@ -655,3 +655,23 @@ def test_undo_any_recent_action_not_just_last(tmp_path):
 
 def test_undo_with_nothing_to_undo(tmp_path):
     assert database.undo_last(database.connect(str(tmp_path / "n.db"))) == "Nothing to undo"
+
+
+def test_app_and_watcher_can_write_at_the_same_time(tmp_path):
+    """Two connections (the app and ingest --watch) writing concurrently must not fail."""
+    import threading
+    path = str(tmp_path / "c.db")
+    database.connect(path)
+    errors = []
+
+    def writer(tag):
+        try:
+            conn = database.connect(path)
+            for i in range(50):
+                database.log_rejected_headline(conn, f"https://example.com/{tag}/{i}", "F", "t", None, "x")
+        except Exception as e:
+            errors.append(e)
+
+    threads = [threading.Thread(target=writer, args=(t,)) for t in "ab"]
+    [t.start() for t in threads]; [t.join() for t in threads]
+    assert errors == [] and database.rule_filter_stats(database.connect(path))["rejected_total"] == 100

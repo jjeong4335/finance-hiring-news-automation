@@ -5,3 +5,5 @@ data/talent.db
 data/predictions.json
 .venv/
 data/ingest.log
+data/talent.db-wal
+data/talent.db-shm

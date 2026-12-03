@@ -47,13 +47,10 @@ st.markdown(
 
 
 # ---------- helpers ----------
-@st.cache_resource
-def get_conn():
-    Path("data").mkdir(exist_ok=True)
-    return database.connect()
-
-
-conn = get_conn()
+# One connection per script run. Sharing a single connection across runs breaks when a
+# button is clicked again before the previous run finishes (two runs use it at once).
+Path("data").mkdir(exist_ok=True)
+conn = database.connect()
 
 
 def load_articles() -> list[dict]:

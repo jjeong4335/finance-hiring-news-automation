@@ -98,7 +98,10 @@ REVIEWED_FIELDS = ["full_name", "previous_firm", "previous_title", "new_firm", "
 
 
 def connect(path: str = DB_PATH) -> sqlite3.Connection:
-    conn = sqlite3.connect(path, check_same_thread=False)
+    # timeout: wait for the watch process instead of failing when it is writing.
+    # WAL: readers (the app) and a writer (ingest --watch) can work at the same time.
+    conn = sqlite3.connect(path, timeout=30)
+    conn.execute("PRAGMA journal_mode=WAL")
     conn.execute(CREATE_TABLE)
     conn.execute(CREATE_ARTICLES)
     conn.execute(CREATE_REVIEW_LOG)
