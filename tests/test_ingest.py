@@ -537,3 +537,38 @@ def test_missed_headline_goes_to_inbox(tmp_path):
     assert ingest.restore_headline(conn, row, fetcher=lambda u: FIXTURE_PAGE, robots=lambda u: True)
     art = database.list_articles(conn)[0]
     assert art["status"] == "new" and "Jane Example has joined" in art["text"]
+
+
+# ----- retrying failed extractions -----
+def test_busy_service_failure_is_retried_next_cycle(tmp_path):
+    from extractor import ExtractionError
+    conn = database.connect(str(tmp_path / "busy.db"))
+    database.add_article(conn, "https://example.com/b", "FIXTURE", "F", None, "FIXTURE text")
+    calls = []
+
+    def flaky_extract(text):
+        calls.append(1)
+        if len(calls) == 1:
+            raise ExtractionError("Server error: 503 UNAVAILABLE")
+        return SimpleNamespace(moves=[PersonMove(full_name="Jane Example", movement_type="new_hire",
+                                                 evidence="FIXTURE text", is_financial_services=True)],
+                               model="fake", seconds=0.1, input_tokens=1, output_tokens=1)
+
+    assert ingest.run_analyze(conn, extractor=flaky_extract, delay=0)["errors"] == 1
+    assert ingest.run_analyze(conn, extractor=flaky_extract, delay=0)["extracted"] == 1
+    art = database.list_articles(conn)[0]
+    assert art["status"] == "extracted" and art["error"] is None
+
+
+def test_permanent_failure_stops_after_max_attempts(tmp_path):
+    from extractor import ExtractionError
+    conn = database.connect(str(tmp_path / "perm.db"))
+    database.add_article(conn, "https://example.com/p", "FIXTURE", "F", None, "FIXTURE text")
+
+    def always_fails(text):
+        raise ExtractionError("AI output did not match the expected format")
+
+    for _ in range(database.MAX_ATTEMPTS + 2):
+        ingest.run_analyze(conn, extractor=always_fails, delay=0)
+    art = database.list_articles(conn)[0]
+    assert art["attempts"] == database.MAX_ATTEMPTS and database.articles_to_analyze(conn) == []

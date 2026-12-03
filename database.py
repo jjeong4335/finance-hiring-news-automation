@@ -57,7 +57,8 @@ CREATE TABLE IF NOT EXISTS articles (
     status           TEXT NOT NULL DEFAULT 'new',  -- new | extracted | reviewed | missed | no_moves | not_finance | skipped | duplicate | filtered_out | error
     extraction_json  TEXT,                          -- AI result waiting for human review
     error            TEXT,
-    audit            TEXT                           -- human spot-check of a rejection, e.g. 'confirmed:no_moves', 'restored:not_finance'
+    audit            TEXT,                          -- human spot-check of a rejection, e.g. 'confirmed:no_moves', 'restored:not_finance'
+    attempts         INTEGER NOT NULL DEFAULT 0     -- failed extraction attempts (retried up to MAX_ATTEMPTS)
 )
 """
 
@@ -102,8 +103,11 @@ def connect(path: str = DB_PATH) -> sqlite3.Connection:
     columns = [row[1] for row in conn.execute("PRAGMA table_info(moves)")]
     if "desk_or_team" not in columns:
         conn.execute("ALTER TABLE moves ADD COLUMN desk_or_team TEXT")
-    if "audit" not in [row[1] for row in conn.execute("PRAGMA table_info(articles)")]:
+    article_columns = [row[1] for row in conn.execute("PRAGMA table_info(articles)")]
+    if "audit" not in article_columns:
         conn.execute("ALTER TABLE articles ADD COLUMN audit TEXT")
+    if "attempts" not in article_columns:
+        conn.execute("ALTER TABLE articles ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
     return conn
 
 
@@ -447,3 +451,18 @@ def rule_filter_stats(conn) -> dict:
     return {"rejected_total": total, "checked": checked, "missed": missed,
             "miss_rate": round(miss_rate, 3) if miss_rate is not None else None,
             "estimated_missed": round(miss_rate * total) if miss_rate is not None else None}
+
+
+MAX_ATTEMPTS = 3
+
+
+def articles_to_analyze(conn) -> list[dict]:
+    """New articles, plus failed ones (e.g. the AI service was busy) that still have retries left."""
+    return [a for a in list_articles(conn, statuses=("new", "error"))
+            if a["status"] == "new" or (a.get("attempts") or 0) < MAX_ATTEMPTS]
+
+
+def record_failure(conn, article_id: int, error: str):
+    with conn:
+        conn.execute("UPDATE articles SET status = 'error', error = ?, attempts = attempts + 1 WHERE id = ?",
+                     (error, article_id))

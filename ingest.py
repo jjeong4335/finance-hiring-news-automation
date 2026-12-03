@@ -264,13 +264,14 @@ def run_ingest(conn, feeds, limit=20, fetcher=fetch, robots=allowed_by_robots, d
 
 
 def run_analyze(conn, limit=20, extractor=None, delay=4) -> dict:
-    """Run AI extraction on new articles; results wait in the inbox for human approval."""
+    """Run AI extraction on new articles and retry failed ones (up to database.MAX_ATTEMPTS).
+    Results wait in the Review Queue for human approval."""
     if extractor is None:
         from extractor import extract_moves as extractor
     from extractor import ExtractionError
 
     stats = {"extracted": 0, "no_moves": 0, "not_finance": 0, "errors": 0}
-    for art in database.list_articles(conn, statuses=("new",))[:limit]:
+    for art in database.articles_to_analyze(conn)[:limit]:
         try:
             out = extractor(art["text"])
             payload = {
@@ -297,7 +298,7 @@ def run_analyze(conn, limit=20, extractor=None, delay=4) -> dict:
             stats[status] += 1
             print(f"Extracted {len(out.moves)} move(s): {art['title'][:80]}")
         except ExtractionError as e:
-            database.set_article_result(conn, art["id"], "error", error=str(e))
+            database.record_failure(conn, art["id"], str(e))
             stats["errors"] += 1
             print(f"Error: {art['title'][:80]}: {e}")
         time.sleep(delay)  # free-tier rate limits
@@ -379,7 +380,7 @@ def watch(conn, feeds, interval_minutes=15, limit=20, max_cycles=None, sleep=tim
             print(f"[{started}] checking feeds...", flush=True)
             try:
                 fetched = ingest_fn()
-                analyzed = analyze_fn() if fetched.get("saved") else {"extracted": 0}
+                analyzed = analyze_fn()  # also retries earlier failures, so run it every cycle
                 print(f"[{started}] new articles: {fetched.get('saved', 0)}, "
                       f"with moves: {analyzed.get('extracted', 0)}, feed errors: {fetched.get('errors', 0)}",
                       flush=True)
